@@ -27,7 +27,7 @@ Two bundled SIL OFL fonts (files, versions, and checksums in
 | role | font | used for |
 | --- | --- | --- |
 | UI | Inter (Regular, Medium, SemiBold) | headings (SemiBold), buttons including Clarify (Medium), badges (Medium), labels, relationship/answer-link lines, status and notice text, sidebar hint and footer, panel citations, metadata, notices, and errors |
-| Text | Source Serif 4 (Regular) | composer and follow-up textareas, span quotes and unlabelled text in the main column, and the clarify panel's target, question, and explanation text |
+| Text | Source Sans 3 (Regular) | composer and follow-up textareas, span quotes and unlabelled text in the main column, briefing body and bullet text (such as Recent work and Project overview), and the clarify panel's target, question, and explanation text |
 
 Fonts load once at startup with `TextPipeline::load_font_bytes`; the family
 handles are used as `FontFamily::Named`. akar cannot change its default

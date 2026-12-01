@@ -68,16 +68,16 @@ Crates.io dependencies are declared once in the workspace `Cargo.toml`. Resolved
 
 ### Bundled GUI fonts
 
-The GUI bundles static TTFs (SIL OFL 1.1) in `crates/daftprompt-gui/assets/fonts/` and loads them with `include_bytes!` and `TextPipeline::load_font_bytes`. License texts sit beside them (`Inter-OFL.txt`, `SourceSerif4-OFL.md`). Only the weights the GUI draws are included. They were downloaded from the upstream release archives and extracted without running anything from them.
+The GUI bundles static TTFs (SIL OFL 1.1) in `crates/daftprompt-gui/assets/fonts/` and loads them with `include_bytes!` and `TextPipeline::load_font_bytes`. License texts sit beside them (`Inter-OFL.txt`, `SourceSans3-OFL.md`). Only the weights the GUI draws are included. They were downloaded from the upstream release archives and extracted without running anything from them.
 
 | file | font and version | source | bytes | SHA-256 |
 | --- | --- | --- | --- | --- |
 | `Inter-Regular.ttf` | Inter 4.1 | <https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip> (`extras/ttf/`) | 411640 | `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82` |
 | `Inter-Medium.ttf` | Inter 4.1 | same archive | 417300 | `97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872` |
 | `Inter-SemiBold.ttf` | Inter 4.1 | same archive | 419744 | `78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3` |
-| `SourceSerif4-Regular.ttf` | Source Serif 4.005 | <https://github.com/adobe-fonts/source-serif/releases/download/4.005R/source-serif-4.005_Desktop.zip> (`TTF/`) | 261868 | `e5a4ee6a3d87bb9024796be390c6771e2a0eb1883dae25effaf57ca01668e24b` |
+| `SourceSans3-Regular.ttf` | Source Sans 3.052 | <https://github.com/adobe-fonts/source-sans/releases/download/3.052R/TTF-source-sans-3.052R.zip> (`TTF/`); license from `LICENSE.md` at tag `3.052R` | 431196 | `4644c81b86ec9caaa76b634889968ed3c4f4f52f054855933acc7c2b21e53b0f` |
 
-Archive SHA-256: `Inter-4.1.zip` `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`; `source-serif-4.005_Desktop.zip` `549fdb8f9a682bd06944298621404969f6de77c2e422ff3b8244a1dcd6a0c425`.
+Archive SHA-256: `Inter-4.1.zip` `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`; `TTF-source-sans-3.052R.zip` `1b0dd1ec44b39f1dd98bbd153a1a3815f083639874ddee02c842bd601bad3d21`.
 
 Local checkouts used for source and example reference only:
 

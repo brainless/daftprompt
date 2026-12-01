@@ -2,15 +2,15 @@
 //!
 //! * **UI** is Inter (labels, headings, badges, buttons, sidebar chrome, status
 //!   text, panel card chrome).
-//! * **Text** is Source Serif 4 (the composer and the source or answer text the
-//!   user reads: span quotes, unlabelled text, and clarify target/question/
-//!   explanation text).
+//! * **Text** is Source Sans 3 (the composer and the source or answer text the
+//!   user reads: span quotes, unlabelled text, briefing body text, and clarify
+//!   target/question/explanation text).
 //!
 //! Both are SIL OFL; the license texts sit beside the font files in
 //! `assets/fonts/`. akar offers no way to change its default sans-serif family,
 //! so every call that draws text names its family explicitly through
 //! [`Fonts`]. If a font fails to load, that role falls back to akar's generic
-//! sans-serif or serif family and the error is logged; nothing panics.
+//! sans-serif family and the error is logged; nothing panics.
 
 use std::sync::OnceLock;
 
@@ -21,7 +21,7 @@ use glyphon::{Attrs, Family, Weight};
 const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
-const SOURCE_SERIF_REGULAR: &[u8] = include_bytes!("../assets/fonts/SourceSerif4-Regular.ttf");
+const SOURCE_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/SourceSans3-Regular.ttf");
 
 /// Which font a piece of text uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +48,7 @@ impl Fonts {
     pub fn fallback() -> Self {
         Self {
             ui: FontFamily::SansSerif,
-            text: FontFamily::Serif,
+            text: FontFamily::SansSerif,
             ui_name: None,
             text_name: None,
         }
@@ -66,8 +66,7 @@ impl Fonts {
             fonts.ui = family;
             fonts.ui_name = Some(name);
         }
-        if let Some((family, name)) = load_role(pipeline, "Source Serif 4", &[SOURCE_SERIF_REGULAR])
-        {
+        if let Some((family, name)) = load_role(pipeline, "Source Sans 3", &[SOURCE_SANS_REGULAR]) {
             fonts.text = family;
             fonts.text_name = Some(name);
         }
@@ -100,7 +99,7 @@ impl Fonts {
     pub fn attrs(&self, role: Role, weight: u16) -> Attrs<'_> {
         let (name, generic) = match role {
             Role::Ui => (self.ui_name.as_deref(), Family::SansSerif),
-            Role::Text => (self.text_name.as_deref(), Family::Serif),
+            Role::Text => (self.text_name.as_deref(), Family::SansSerif),
             Role::Mono => (None, Family::Monospace),
         };
         Attrs::new()
@@ -154,9 +153,9 @@ mod tests {
         };
         assert_ne!(ui, text);
         assert_eq!(fonts.ui_name.as_deref(), Some("Inter"));
-        assert_eq!(fonts.text_name.as_deref(), Some("Source Serif 4"));
+        assert_eq!(fonts.text_name.as_deref(), Some("Source Sans 3"));
         assert_eq!(core.text_pipeline.family_name(ui), Some("Inter"));
-        assert_eq!(core.text_pipeline.family_name(text), Some("Source Serif 4"));
+        assert_eq!(core.text_pipeline.family_name(text), Some("Source Sans 3"));
     }
 
     #[test]
