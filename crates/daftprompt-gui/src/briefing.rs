@@ -385,6 +385,7 @@ pub(crate) mod tests {
             result,
             project_path_id: None,
             cache: None,
+            setup_checks: Vec::new(),
         }
     }
 

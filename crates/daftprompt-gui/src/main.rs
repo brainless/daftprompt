@@ -1018,7 +1018,7 @@ fn ui_style(weight: FontWeight) -> TextStyle {
     fonts::current().style(fonts::Role::Ui, weight)
 }
 
-/// Text-font style (Source Serif 4) for the textareas.
+/// Text-font style (Source Sans 3) for the textareas.
 fn text_style() -> TextStyle {
     fonts::current().style(fonts::Role::Text, FontWeight::Normal)
 }

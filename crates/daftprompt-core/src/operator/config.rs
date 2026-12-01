@@ -82,27 +82,20 @@ impl OperatorConfig {
         Self::default()
     }
 
-    /// The defaults with provider and model overridden by
-    /// `DAFTPROMPT_OPERATOR_PROVIDER` and `DAFTPROMPT_OPERATOR_MODEL`.
-    /// Blank values are ignored. No credential is read here.
+    /// The defaults with provider and model resolved by
+    /// [`resolve_model_settings`](crate::llm::resolve_model_settings):
+    /// `DAFTPROMPT_OPERATOR_PROVIDER` / `DAFTPROMPT_OPERATOR_MODEL`, then the shared
+    /// `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`. Blank values are ignored. No credential is read here.
     pub fn from_env() -> Self {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
     /// Like [`from_env`](Self::from_env) over any variable lookup.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
-        let get = |name: &str| {
-            lookup(name)
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        };
         let mut config = Self::default();
-        if let Some(provider) = get(PROVIDER_ENV) {
-            config.provider = Some(provider);
-        }
-        if let Some(model) = get(MODEL_ENV) {
-            config.model = Some(model);
-        }
+        let settings = crate::llm::resolve_model_settings(PROVIDER_ENV, MODEL_ENV, &lookup);
+        config.provider = Some(settings.provider);
+        config.model = Some(settings.model);
         config
     }
 
@@ -120,6 +113,8 @@ impl OperatorConfig {
             "max_prompt_bytes": self.max_prompt_bytes,
             "max_commands": self.max_commands,
             "tools": self.tools.cache_settings(),
+            // Version 2: a detected command keeps its candidate's kind.
+            "command_kinds": 2,
         })
     }
 
@@ -214,7 +209,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(config.provider.as_deref(), Some("groq"));
-        assert_eq!(config.model.as_deref(), Some("glm-5.3-flash"));
+        // A provider override without a model uses that provider's default.
+        assert_eq!(config.model.as_deref(), Some("openai/gpt-oss-20b"));
         assert_eq!(PROVIDER_ENV, "DAFTPROMPT_OPERATOR_PROVIDER");
         assert_eq!(MODEL_ENV, "DAFTPROMPT_OPERATOR_MODEL");
     }

@@ -23,6 +23,35 @@ pub struct Delivered<T> {
     /// fallback root, or a service without a database).
     #[serde(default)]
     pub cache: Option<CacheDelivery>,
+    /// For Operator results: whether each `setup` command's effect is present
+    /// in the requested path's folder, checked by Rust when the result is
+    /// delivered (fresh or reused) and never stored. A setup command missing
+    /// from this list could not be checked. Empty for other agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_checks: Vec<SetupCheck>,
+}
+
+/// Whether a setup command appears to have been run in the requested folder.
+///
+/// This is a filesystem observation, not proof: `done` means what the command
+/// leaves behind exists (for example `node_modules`), not that it is current.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupCheck {
+    /// The `ProjectCommand.id` this check is about.
+    pub command_id: String,
+    pub state: SetupState,
+    /// The root-relative path that was checked, such as `web/node_modules`.
+    pub checked_path: String,
+}
+
+/// The outcome of a [`SetupCheck`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupState {
+    /// What the command leaves behind exists.
+    Done,
+    /// It does not exist, so the command has not been run in this folder.
+    Missing,
 }
 
 /// Which stored response was delivered and how.

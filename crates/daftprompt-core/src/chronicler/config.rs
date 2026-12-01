@@ -83,9 +83,10 @@ impl ChroniclerConfig {
         Self::default()
     }
 
-    /// The defaults with provider and model overridden by
-    /// `DAFTPROMPT_CHRONICLER_PROVIDER` and `DAFTPROMPT_CHRONICLER_MODEL`.
-    /// Blank values are ignored. No credential is read here.
+    /// The defaults with provider and model resolved by
+    /// [`resolve_model_settings`](crate::llm::resolve_model_settings):
+    /// `DAFTPROMPT_CHRONICLER_PROVIDER` / `DAFTPROMPT_CHRONICLER_MODEL`, then the shared
+    /// `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`. Blank values are ignored. No credential is read here.
     pub fn from_env() -> Self {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
@@ -98,12 +99,9 @@ impl ChroniclerConfig {
                 .filter(|value| !value.is_empty())
         };
         let mut config = Self::default();
-        if let Some(provider) = get(PROVIDER_ENV) {
-            config.provider = Some(provider);
-        }
-        if let Some(model) = get(MODEL_ENV) {
-            config.model = Some(model);
-        }
+        let settings = crate::llm::resolve_model_settings(PROVIDER_ENV, MODEL_ENV, &lookup);
+        config.provider = Some(settings.provider);
+        config.model = Some(settings.model);
         if let Some(count) = get(COMMIT_COUNT_ENV)
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| *n > 0)
@@ -226,7 +224,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(config.provider.as_deref(), Some("groq"));
-        assert_eq!(config.model.as_deref(), Some("glm-5.3-flash"));
+        // A provider override without a model uses that provider's default.
+        assert_eq!(config.model.as_deref(), Some("openai/gpt-oss-20b"));
         assert_eq!(PROVIDER_ENV, "DAFTPROMPT_CHRONICLER_PROVIDER");
         assert_eq!(MODEL_ENV, "DAFTPROMPT_CHRONICLER_MODEL");
     }

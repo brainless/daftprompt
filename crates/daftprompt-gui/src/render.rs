@@ -24,7 +24,7 @@ use crate::fonts::{self, Role};
 use crate::projects::MenuEntry;
 use crate::view::{Block, LabelView, SpanView};
 
-/// Source Serif 4 reads small next to Inter at the same size, so source text is
+/// Source Sans 3 reads small next to Inter at the same size, so source text is
 /// drawn slightly larger. Every height estimate uses the same size.
 const TEXT_FONT_SCALE: f32 = 1.06;
 /// Font size and line height of source text (quotes and unlabelled text).

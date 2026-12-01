@@ -206,7 +206,7 @@ fn script_command(manager: &str, name: &str) -> String {
     }
 }
 
-/// The kind a script name suggests, from its words: `dev`, `start`, `build`,
+/// The kind a script name suggests, from its words: `setup`, `dev`, `start`, `build`,
 /// `test`, `lint`, `format`, type checking (a kind of lint), else other. A
 /// `pre`/`post` hook is not the script itself and stays `other`.
 fn script_kind(name: &str) -> CommandKind {
@@ -219,6 +219,7 @@ fn script_kind(name: &str) -> CommandKind {
         .find(|word| !word.is_empty())
         .unwrap_or("");
     match first {
+        "setup" | "bootstrap" => CommandKind::Setup,
         "dev" | "serve" | "watch" => CommandKind::Dev,
         "start" => CommandKind::Run,
         "build" | "compile" => CommandKind::Build,

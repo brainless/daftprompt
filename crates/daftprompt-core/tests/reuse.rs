@@ -1523,3 +1523,76 @@ fn file_agent_inputs_round_trip_and_record_the_calls_and_limits() {
         }
     });
 }
+
+/// Offers one documented setup command, `npm install` in `sub`, reading only
+/// the README so a new `node_modules` folder is not an observed input.
+struct Installer;
+
+impl OperatorModel for Installer {
+    fn brief(
+        &self,
+        input: OperatorInput,
+    ) -> daftprompt_core::operator::BoxFuture<'_, Result<CommandsExtraction, ModelError>> {
+        input
+            .toolset
+            .files()
+            .call("read_file", json!({"path": "README.md"}));
+        Box::pin(async {
+            Ok(CommandsExtraction {
+                summary: "Install first [1].".to_owned(),
+                citations: readme_citation(),
+                commands: vec![ExtractedCommand {
+                    label: "install".to_owned(),
+                    command: "npm install".to_owned(),
+                    working_dir: Some("sub".to_owned()),
+                    kind: CommandKind::Setup,
+                    candidate: None,
+                    citations: vec![1],
+                }],
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn setup_checks_follow_the_folder_on_fresh_and_reused_deliveries() {
+    if !git_available() {
+        return;
+    }
+    let repo = file_repo();
+    let fx = Fx::new(repo.path());
+    let operator = Operator::new(OperatorConfig::default(), Installer);
+    let path = fx.default_path();
+    let run = || async {
+        fx.service
+            .commands(
+                &operator,
+                default_task(),
+                &scope(&fx.project, &path),
+                ScopeOrigin::Registered,
+            )
+            .await
+            .unwrap()
+    };
+
+    let first = run().await;
+    let id = first.result.commands[0].id.clone();
+    assert_eq!(first.cache.as_ref().unwrap().kind, CacheKind::Fresh);
+    assert_eq!(
+        serde_json::to_value(&first.setup_checks).unwrap(),
+        json!([{"command_id": id, "state": "missing", "checked_path": "sub/node_modules"}])
+    );
+
+    // The user installs; the stored result is reused, the check is redone.
+    std::fs::create_dir_all(repo.path().join("sub/node_modules")).unwrap();
+    let second = run().await;
+    assert_eq!(second.cache.as_ref().unwrap().kind, CacheKind::SamePath);
+    assert_eq!(
+        second.result, first.result,
+        "the stored result is unchanged"
+    );
+    assert_eq!(
+        serde_json::to_value(&second.setup_checks).unwrap(),
+        json!([{"command_id": id, "state": "done", "checked_path": "sub/node_modules"}])
+    );
+}

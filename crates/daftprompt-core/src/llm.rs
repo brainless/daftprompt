@@ -5,9 +5,11 @@
 //! read from the process environment at call time, for example
 //! `NEURALWATT_API_KEY`; they never enter a config struct or a result.
 //!
-//! Which provider and model each agent uses is that agent's own configuration
-//! (`DAFTPROMPT_<AGENT>_PROVIDER` and `DAFTPROMPT_<AGENT>_MODEL` over the
-//! agent's built-in default); this module only builds the model.
+//! Which provider and model each agent uses is resolved by
+//! [`resolve_model_settings`], the same way for every agent:
+//! `DAFTPROMPT_<AGENT>_PROVIDER` / `DAFTPROMPT_<AGENT>_MODEL`, then the shared
+//! `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`, then the built-in
+//! [`DEFAULT_PROVIDER`] and its [`default_model`].
 
 use rig::DynModel;
 use rig::operation::Completion;
@@ -19,8 +21,14 @@ pub const PROVIDER_NEURALWATT: &str = "neuralwatt";
 pub const PROVIDER_CEREBRAS: &str = "cerebras";
 pub const PROVIDER_GROQ: &str = "groq";
 
-/// The provider used by the API process when none is configured.
-pub const DEFAULT_PROVIDER: &str = PROVIDER_OPENAI;
+/// The built-in provider every agent uses when none is configured.
+pub const DEFAULT_PROVIDER: &str = PROVIDER_NEURALWATT;
+/// The built-in model on [`DEFAULT_PROVIDER`].
+pub const DEFAULT_MODEL: &str = DEFAULT_NEURALWATT_MODEL;
+/// Shared provider for every agent without its own `DAFTPROMPT_<AGENT>_PROVIDER`.
+pub const PROVIDER_ENV: &str = "DAFTPROMPT_PROVIDER";
+/// Shared model for every agent without its own `DAFTPROMPT_<AGENT>_MODEL`.
+pub const MODEL_ENV: &str = "DAFTPROMPT_MODEL";
 const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 const DEFAULT_NEURALWATT_MODEL: &str = "glm-5.3-flash";
 const DEFAULT_CEREBRAS_MODEL: &str = "gpt-oss-120b";
@@ -69,6 +77,36 @@ pub fn default_model(provider: &str) -> &'static str {
         PROVIDER_GROQ => DEFAULT_GROQ_MODEL,
         _ => DEFAULT_OPENAI_MODEL,
     }
+}
+
+/// Resolve an agent's provider and model from environment variables.
+///
+/// The provider is the agent's own variable, else the shared
+/// [`PROVIDER_ENV`], else [`DEFAULT_PROVIDER`]. The model is the agent's own
+/// variable, else the shared [`MODEL_ENV`] when it belongs to the resolved
+/// provider (the agent did not switch to a different provider), else that
+/// provider's [`default_model`]. Blank values are ignored; no credential is
+/// read.
+pub fn resolve_model_settings(
+    agent_provider_env: &str,
+    agent_model_env: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> ModelSettings {
+    let get = |name: &str| {
+        lookup(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let shared_provider = get(PROVIDER_ENV).unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
+    let provider = get(agent_provider_env).unwrap_or_else(|| shared_provider.clone());
+    let model = get(agent_model_env)
+        .or_else(|| {
+            (provider == shared_provider)
+                .then(|| get(MODEL_ENV))
+                .flatten()
+        })
+        .unwrap_or_else(|| default_model(&provider).to_owned());
+    ModelSettings::new(provider, model)
 }
 
 /// Build the completion model for `settings`.
@@ -169,6 +207,64 @@ mod tests {
         assert_eq!(default_model(PROVIDER_NEURALWATT), "glm-5.3-flash");
         assert_eq!(default_model(PROVIDER_CEREBRAS), "gpt-oss-120b");
         assert_eq!(default_model(PROVIDER_GROQ), "openai/gpt-oss-20b");
+    }
+
+    #[test]
+    fn resolution_prefers_agent_then_shared_then_built_in() {
+        let resolve = |vars: &'static [(&'static str, &'static str)]| {
+            resolve_model_settings("AGENT_PROVIDER", "AGENT_MODEL", |name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert_eq!(
+            resolve(&[]),
+            ModelSettings::new(DEFAULT_PROVIDER, DEFAULT_MODEL)
+        );
+        // The shared pair applies to every agent without its own.
+        assert_eq!(
+            resolve(&[(PROVIDER_ENV, "groq"), (MODEL_ENV, "shared-model")]),
+            ModelSettings::new("groq", "shared-model")
+        );
+        // A shared provider alone uses that provider's default model.
+        assert_eq!(
+            resolve(&[(PROVIDER_ENV, "cerebras")]),
+            ModelSettings::new("cerebras", "gpt-oss-120b")
+        );
+        // A shared model alone runs on the built-in provider.
+        assert_eq!(
+            resolve(&[(MODEL_ENV, "shared-model")]),
+            ModelSettings::new(DEFAULT_PROVIDER, "shared-model")
+        );
+        // An agent override wins; a different agent provider does not inherit
+        // the shared model, which belongs to another provider.
+        assert_eq!(
+            resolve(&[
+                (PROVIDER_ENV, "groq"),
+                (MODEL_ENV, "shared-model"),
+                ("AGENT_PROVIDER", "openai"),
+            ]),
+            ModelSettings::new("openai", "gpt-4o-mini")
+        );
+        // The same provider named again still inherits the shared model.
+        assert_eq!(
+            resolve(&[
+                (PROVIDER_ENV, "groq"),
+                (MODEL_ENV, "shared-model"),
+                ("AGENT_PROVIDER", "groq"),
+            ]),
+            ModelSettings::new("groq", "shared-model")
+        );
+        // An agent model alone keeps the shared provider; blanks are ignored.
+        assert_eq!(
+            resolve(&[
+                (PROVIDER_ENV, "groq"),
+                ("AGENT_MODEL", "agent-model"),
+                ("AGENT_PROVIDER", "  "),
+            ]),
+            ModelSettings::new("groq", "agent-model")
+        );
     }
 
     #[test]

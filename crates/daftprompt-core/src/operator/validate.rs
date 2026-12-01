@@ -175,11 +175,17 @@ pub(crate) fn validate(
             }
         };
 
+        // A detected command keeps the kind Rust derived from its manifest; the
+        // model only classifies commands Rust could not (`other`) or found in docs.
+        let kind = match candidate.map(|slot| candidates[slot].kind) {
+            Some(kind) if kind != CommandKind::Other => kind,
+            _ => proposed.kind,
+        };
         commands.push(ResolvedCommand {
             label: label.to_owned(),
             command: command.to_owned(),
             working_dir,
-            kind: proposed.kind,
+            kind,
             candidate,
             evidence,
             citations: cited.into_iter().collect(),
