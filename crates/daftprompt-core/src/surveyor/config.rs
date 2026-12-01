@@ -115,9 +115,11 @@ impl SurveyorConfig {
         Self::default()
     }
 
-    /// The defaults with provider, model and tool strategy overridden by
-    /// `DAFTPROMPT_SURVEYOR_PROVIDER`, `DAFTPROMPT_SURVEYOR_MODEL` and
-    /// `DAFTPROMPT_SURVEYOR_STRATEGY`. Blank or unrecognized values are
+    /// The defaults with provider and model resolved by
+    /// [`resolve_model_settings`](crate::llm::resolve_model_settings)
+    /// (`DAFTPROMPT_SURVEYOR_PROVIDER` / `DAFTPROMPT_SURVEYOR_MODEL`, then the
+    /// shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`), and the tool
+    /// strategy overridden by `DAFTPROMPT_SURVEYOR_STRATEGY`. Blank or unrecognized values are
     /// ignored. No credential is read here.
     pub fn from_env() -> Self {
         Self::from_lookup(|name| std::env::var(name).ok())
@@ -131,12 +133,9 @@ impl SurveyorConfig {
                 .filter(|value| !value.is_empty())
         };
         let mut config = Self::default();
-        if let Some(provider) = get(PROVIDER_ENV) {
-            config.provider = Some(provider);
-        }
-        if let Some(model) = get(MODEL_ENV) {
-            config.model = Some(model);
-        }
+        let settings = crate::llm::resolve_model_settings(PROVIDER_ENV, MODEL_ENV, &lookup);
+        config.provider = Some(settings.provider);
+        config.model = Some(settings.model);
         if let Some(strategy) = get(STRATEGY_ENV).and_then(|value| ToolStrategy::parse(&value)) {
             config.strategy = strategy;
         }
@@ -251,7 +250,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(config.provider.as_deref(), Some("groq"));
-        assert_eq!(config.model.as_deref(), Some("glm-5.3-flash"));
+        // A provider override without a model uses that provider's default.
+        assert_eq!(config.model.as_deref(), Some("openai/gpt-oss-20b"));
         assert_eq!(PROVIDER_ENV, "DAFTPROMPT_SURVEYOR_PROVIDER");
         assert_eq!(MODEL_ENV, "DAFTPROMPT_SURVEYOR_MODEL");
     }

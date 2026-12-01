@@ -143,7 +143,7 @@ markers and may select whole blocks or smaller segment ranges.
 
 `daftprompt_core::explainer` is the clarification agent of [Epic 004](../epics/004-clarification-branch.md). Public surface: `Explainer<M: ExplainerModel>` (`new(config, model)`, `with_project(Arc<dyn ProjectFiles>)`, async `clarify(ClarifyRequest) -> Result<ClarifyResult, ParseError>`, `grounding()`), the object-safe `Clarifier` trait, `ExplainerConfig`, `ExplainerModel`/`ExplainerInput` (the model seam), and `RigExplainer`/`Explainer::from_rig_model`.
 
-- **Configuration:** `ExplainerConfig::default()` is provider `neuralwatt`, model `glm-5.3-flash`, independent of Scribe. `ExplainerConfig::from_env()` applies `DAFTPROMPT_EXPLAINER_PROVIDER` and `DAFTPROMPT_EXPLAINER_MODEL` (blank values ignored); it reads no credentials. The caller builds the provider client (for Neuralwatt or Cerebras, the Chat Completions wire from OpenAI-compatible config with the selected provider's `*_API_KEY` and optional `*_BASE_URL`, as the API binary does for Scribe) and passes the model to `Explainer::from_rig_model`. Limits and defaults: question 2 KiB, 8 earlier turns, 16 KiB of earlier turns, 20 segments on each side of the subject, source limits as for parsing, 12 model calls per attempt, 20 citations, 3 attempts, 120 s per attempt covering the whole tool loop, plus `ProjectToolConfig` caps.
+- **Configuration:** `ExplainerConfig::default()` is provider `neuralwatt`, model `glm-5.3-flash` (`llm::DEFAULT_PROVIDER` / `llm::DEFAULT_MODEL`, shared by every agent). `ExplainerConfig::from_env()` resolves `DAFTPROMPT_EXPLAINER_PROVIDER` / `DAFTPROMPT_EXPLAINER_MODEL`, then the shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`, through `llm::resolve_model_settings` (blank values ignored); it reads no credentials. The caller builds the provider client (for Neuralwatt or Cerebras, the Chat Completions wire from OpenAI-compatible config with the selected provider's `*_API_KEY` and optional `*_BASE_URL`, as the API binary does for Scribe) and passes the model to `Explainer::from_rig_model`. Limits and defaults: question 2 KiB, 8 earlier turns, 16 KiB of earlier turns, 20 segments on each side of the subject, source limits as for parsing, 12 model calls per attempt, 20 citations, 3 attempts, 120 s per attempt covering the whole tool loop, plus `ProjectToolConfig` caps.
 - **Rig usage (rev `7dfd8a42`):** Rig's `Extractor` is single-turn, so `RigExplainer` builds an `AgentBuilder` with `.output_schema::<ExplainerExtraction>()` and `.output_mode(OutputMode::Tool)`, the project tools registered through `rig_tools`, and runs `agent.prompt(..).max_turns(n).await`. `AgentRunner::output_tool` and the extractor's `submit` name are crate-private in `rig-agent`, so the synthetic output tool has Rig's default name `final_result` (the prompt says so); Explainer records it as the `submit` tool call. The run ends when the model calls it; `PromptResponse::output_tool_calls()` must be at least 1 and `output()` is the serialized arguments. `MaxTurns` and `UnknownToolCall` count as invalid output; other `PromptError`s are provider errors.
 - **Tool-call records:** every project tool invocation is read from the per-attempt `ToolRecorder` (no hooks are needed), so the records cover exactly the attempt that succeeded; `submit` is appended. Outputs are stored as content-addressed payloads in `tool_payloads`.
 - **Tests:** `tests/explainer.rs` uses a stub `ExplainerModel` that drives the attempt's `ProjectToolbox` over an `InMemoryProject` and then returns an extraction; it needs no credentials. `tests/explainer_live.rs` is an opt-in (`--features live-eval -- --ignored`) check of multi-turn tool calling with the output tool against the configured model. It has not been run in this environment.
@@ -152,11 +152,11 @@ markers and may select whole blocks or smaller segment ranges.
 
 [Epic 006](../epics/006-project-briefing.md) Task A adds these `daftprompt-core` modules; the endpoints and schemas are in [api.md](api.md#agents-and-project-briefings-epic-006-task-a).
 
-- `llm`: `ModelSettings { provider, model }` and `build_model(&ModelSettings) -> Result<DynModel<Completion>, LlmError>`, moved from `daftprompt-api/src/main.rs` with the same providers (`openai`, `neuralwatt`, `cerebras`, `groq`), credential variables and base URL defaults. `default_model(provider)` gives the per-provider default used by `DAFTPROMPT_API_MODEL`.
+- `llm`: `ModelSettings { provider, model }` and `build_model(&ModelSettings) -> Result<DynModel<Completion>, LlmError>`, moved from `daftprompt-api/src/main.rs` with the same providers (`openai`, `neuralwatt`, `cerebras`, `groq`), credential variables and base URL defaults. `default_model(provider)` gives the per-provider default model. `resolve_model_settings(agent_provider_env, agent_model_env, lookup)` is the one resolution rule for every agent: the agent's own variable, then the shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`, then `DEFAULT_PROVIDER` (`neuralwatt`) and the provider's default model. The shared model is inherited only when the agent's provider is the shared one; an agent that switches provider without naming a model gets that provider's default.
 - `git_tools`: `GitHistory` (`log(&LogQuery) -> Result<GitLog, GitError>`, `show(&ShowQuery) -> Result<GitShow, GitError>`), `SubprocessGit::new(root, &GitToolConfig)`, the in-memory `InMemoryGit`, and `GitToolbox` (`call(name, json)`, per-run call cap, `ToolRecorder` ledger, `problem()`), plus Rig adapters (`git_rig_tools`). `LogQuery`/`ShowQuery` can only be built through validating constructors. The ledger (`RecordedCall.commits`, `ToolRecorder::resolve_commit`) records the full hashes each call returned.
 - `project_agent`: the generic runner. `Toolset` (tools plus ledger), `run_attempts(limits, prompt, new_toolset, attempt, validate)` for the attempt budget, per-attempt timeout and retry on invalid output, `run_rig_agent::<T, O>(model, system_prompt, input)` for one multi-turn Rig attempt with an output tool, the shared `validate_briefing`/`build_briefing`, and the object-safe `Briefer` trait the API holds. Explainer is not migrated.
 - `chronicler`: `ChroniclerConfig` (`config.rs`), `chronicler-summary-v1` active prompt and preserved `chronicler-v1` tool prompt (`prompt.rs`, `prompts/`), the `ChroniclerModel` seam and `RigChronicler` (`model.rs`), `validate.rs`, `graph.rs`, and `Chronicler::brief(AgentTaskRequest, &ProjectScope)`. `Chronicler::with_history(factory)` substitutes the git backend in tests.
-- Environment: `DAFTPROMPT_CHRONICLER_PROVIDER` and `DAFTPROMPT_CHRONICLER_MODEL` (default `neuralwatt` / `glm-5.3-flash`, the Explainer's defaults).
+- Environment: `DAFTPROMPT_CHRONICLER_PROVIDER` and `DAFTPROMPT_CHRONICLER_MODEL`, falling back to the shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL` (built-in `neuralwatt` / `glm-5.3-flash`).
 - Tests: `tests/git_tools.rs` builds a temporary repository with fixed `GIT_AUTHOR_*`/`GIT_COMMITTER_*` names and dates (it skips quietly when `git` is not installed); `tests/chronicler.rs` uses a stub `ChroniclerModel` over `InMemoryGit`; `daftprompt-api/tests/history.rs` covers the endpoints. None needs credentials. Live Chronicler evaluation is not built yet.
 
 ## Project briefing (Epic 006, Task B)
@@ -165,7 +165,7 @@ Task B adds, in `daftprompt-core`:
 
 - `languages`: the `LanguageSupport` trait (`id`, `detect(&dyn ProjectFiles) -> Option<LanguageDetection>`, `key_files(&LanguageDetection)`), `registry()` (one line per language), and `profile(&dyn ProjectFiles)` / `profile_root(path)` returning `ProjectProfile`. `rust`, `typescript` (covers JavaScript) and `python` are one module each; `scan.rs` holds the shared marker search, vendored-directory and depth limits, and workspace-member folding. Adding a language means adding a module and one registry line. The shared types (`LanguageId`, `LanguageProject`, `LanguageDetection`, `ProjectProfile`) live in `daftprompt-types` and are re-exported from `languages`. `command_candidates` was added in Task C.
 - `surveyor`: same files as Chronicler (`SurveyorConfig`, `surveyor-v1` prompt in `prompts/surveyor-v1.md`, `SurveyorModel` seam with `RigSurveyor`, `validate.rs`, `graph.rs`) over the shared runner and briefing code. `Surveyor::with_project(factory)` substitutes the file backend in tests (for example `InMemoryProject`). Tools: `list_files`, `search`, `read_file`. File citations only.
-- Environment: `DAFTPROMPT_SURVEYOR_PROVIDER` and `DAFTPROMPT_SURVEYOR_MODEL` (default `neuralwatt` / `glm-5.3-flash`).
+- Environment: `DAFTPROMPT_SURVEYOR_PROVIDER` and `DAFTPROMPT_SURVEYOR_MODEL`, falling back to the shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL` (built-in `neuralwatt` / `glm-5.3-flash`).
 - Experimental tool strategy: `DAFTPROMPT_SURVEYOR_STRATEGY` (`chat`, the default, or `restate`; `SurveyorConfig::strategy`, `ToolStrategy`) applies to Rig-backed Surveyors only and exists to measure the two against each other. `chat` is the shared multi-turn agent loop, where tool results accumulate as chat messages and the model submits a `BriefingExtraction` with file citations through Rig's `final_result` output tool. `restate` (`surveyor/restate.rs`) makes every model call a fresh, stateless request: its own system prompt (`surveyor-restate-v1`, `prompts/surveyor-restate-v1.md`) plus one user message holding the task prompt and an evidence section rebuilt from every tool result of the attempt. The evidence merges overlapping or adjacent `read_file` ranges into one block per file, merges listings into one tree, keeps search hits in a separate section, and logs calls that found nothing or failed so the model does not repeat them. Files are ordered by `(path depth, path)` and the rendering is capped at 96 KiB with an explicit truncation marker. There is no output tool: a reply without tool calls ends the run and its text is the summary, with no citations (citations may later be derived by matching the summary against the files read). The last allowed model call offers no tools. Tools still run through the attempt's `ProjectToolbox`, so the ledger and graph construction are unchanged. The strategy and its prompt are part of the cache identity, so briefings from different strategies are never reused for each other; `run.prompt_version` and `GET /agents` report the strategy's prompt version. Diagnostics add `tool_strategy`, per-turn `restate_turn` events (evidence and prompt bytes, whether tools were offered) and `final_text`.
 - Tests: `tests/languages.rs` (in-memory fixtures: Rust workspace, each JS lockfile, uv/poetry/pip, mixed monorepo, empty folder, malformed manifests, key files), `tests/surveyor.rs` (stub model), `daftprompt-api/tests/overview.rs` (profile, overview, `/agents`). None needs credentials. Live Surveyor evaluation is not built yet.
 
@@ -175,7 +175,7 @@ Task C adds, in `daftprompt-core`:
 
 - `languages::LanguageSupport::command_candidates(files, &LanguageDetection) -> Vec<CommandCandidate>` and `languages::command_candidates(files, &ProjectProfile)` across the registry. A `CommandCandidate` is `{ command, working_dir, kind: CommandKind, language: LanguageId, label, evidence: CommandEvidence { path, start_line, end_line } }`, parsed deterministically from manifests (`toml` and `serde_json`; line numbers are found by text, 1-based). Each language keeps its logic in its own module (`rust.rs`, `typescript.rs`, `python.rs`); `scan.rs` holds the shared line finders and limits (at most 80 candidates per language, 120 in all). Malformed manifests yield fewer candidates and never panic.
 - `operator`: same files as Surveyor (`OperatorConfig` with `max_commands`, `operator-v1` prompt in `prompts/operator-v1.md`, `OperatorModel` seam with `RigOperator`, `validate.rs`, `graph.rs`). `OperatorTools` is the same `list_files`/`search`/`read_file` toolset as `SurveyorTools`. `Operator::brief(AgentTaskRequest, &ProjectScope) -> CommandsResult`; `Operator::with_project(factory)` substitutes the file backend in tests. `project_agent::CommandsBriefer` is the object-safe trait the API holds, and `build_briefing` now accepts any serializable submission.
-- Environment: `DAFTPROMPT_OPERATOR_PROVIDER` and `DAFTPROMPT_OPERATOR_MODEL` (default `neuralwatt` / `glm-5.3-flash`).
+- Environment: `DAFTPROMPT_OPERATOR_PROVIDER` and `DAFTPROMPT_OPERATOR_MODEL`, falling back to the shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL` (built-in `neuralwatt` / `glm-5.3-flash`).
 - Key-file priority (Task B fix): top-level docs, then `docs/*`, then manifests, then nested `docs/**` (20 files from `docs/` at most, 40 key files in all).
 - Tests: `tests/commands.rs` (candidates: Rust workspace and package, each JS package manager, script-kind mapping, uv, poetry, pip, Django, monorepo, workspace members, malformed manifests, evidence lines), `tests/operator.rs` (stub model: valid detected and documented commands; rejected unbacked, bad or escaping `working_dir`, edited candidates, duplicates, long or repeated labels, the cap; retry then success), `tests/languages.rs` (key-file priority), `daftprompt-api/tests/commands.rs` (200, 404, 403, 422, 500, `/agents`). None needs credentials. Live Operator evaluation (precision and recall against expected command lists) is not built yet.
 
@@ -231,8 +231,8 @@ OPENAI_API_KEY=... DAFTPROMPT_EVAL_LIVE=1 \
 | variable | default | meaning |
 | --- | --- | --- |
 | `DAFTPROMPT_EVAL_LIVE` | unset | `1`, `true`, or `yes` enables model calls |
-| `DAFTPROMPT_EVAL_PROVIDER` | `openai` | `openai` (`OPENAI_BASE_URL` selects a compatible endpoint), `neuralwatt`, `cerebras`, or `groq` |
-| `DAFTPROMPT_EVAL_MODEL` | `gpt-4o-mini` (`qwen3.6-35b-fast` for `neuralwatt`, `gpt-oss-120b` for `cerebras`, `openai/gpt-oss-20b` for `groq`) | Model identifier recorded on every run |
+| `DAFTPROMPT_EVAL_PROVIDER` | `DAFTPROMPT_PROVIDER`, else `neuralwatt` | `openai` (`OPENAI_BASE_URL` selects a compatible endpoint), `neuralwatt`, `cerebras`, or `groq` |
+| `DAFTPROMPT_EVAL_MODEL` | `DAFTPROMPT_MODEL` when the provider is the shared one, else the provider's default (`glm-5.3-flash` for `neuralwatt`, `gpt-4o-mini` for `openai`, `gpt-oss-120b` for `cerebras`, `openai/gpt-oss-20b` for `groq`) | Model identifier recorded on every run |
 | `DAFTPROMPT_EVAL_PROMPT_VERSION` | `scribe-v4` | `scribe-v4` or original `scribe-v3` prompt, rendering and schema for paired comparisons |
 | `DAFTPROMPT_EVAL_MAX_ATTEMPTS` | `3` | Total attempt budget |
 | `DAFTPROMPT_EVAL_TIMEOUT_SECS` | `60` | Per-attempt timeout |
@@ -289,8 +289,8 @@ NEURALWATT_API_KEY=... DAFTPROMPT_EVAL_LIVE=1 \
   --output docs/evaluations/explainer-neuralwatt-glm-5.3-flash.md
 ```
 
-Provider and model come from `DAFTPROMPT_EXPLAINER_PROVIDER` / `DAFTPROMPT_EXPLAINER_MODEL`
-(default `neuralwatt` / `glm-5.3-flash`; `openai`, `cerebras`, and `groq` are also supported), `DAFTPROMPT_EVAL_MAX_ATTEMPTS` and
+Provider and model come from `DAFTPROMPT_EXPLAINER_PROVIDER` / `DAFTPROMPT_EXPLAINER_MODEL`,
+then the shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL` (built-in `neuralwatt` / `glm-5.3-flash`; `openai`, `cerebras`, and `groq` are also supported), `DAFTPROMPT_EVAL_MAX_ATTEMPTS` and
 `DAFTPROMPT_EVAL_TIMEOUT_SECS` override the attempt budget and per-attempt timeout, and
 the selected provider's `*_BASE_URL` overrides the endpoint. Flags: `--fixtures DIR`, `--project DIR`,
 `--output FILE`, `--limit N`. Exit codes: `0` success, `1` some case failed, `2` the run could
@@ -312,12 +312,13 @@ OPENAI_API_KEY=... cargo run -p daftprompt-api
 ```
 
 The API (and the evaluation binary) load `.env` first; see
-[`.env.example`](../.env.example). `DAFTPROMPT_API_PROVIDER=neuralwatt` with
-`NEURALWATT_API_KEY` selects Neuralwatt's OpenAI-compatible Chat Completions
-endpoint. `DAFTPROMPT_API_PROVIDER=cerebras` with `CEREBRAS_API_KEY` selects
-Cerebras Chat Completions; `gpt-oss-120b` is the model default for that provider.
-Set `DAFTPROMPT_EXPLAINER_PROVIDER=cerebras` and
-`DAFTPROMPT_EXPLAINER_MODEL=gpt-oss-120b` to use it for clarification as well.
+[`.env.example`](../.env.example). `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`
+set the provider and model for every agent; each agent's own
+`DAFTPROMPT_<AGENT>_PROVIDER` / `_MODEL` (`DAFTPROMPT_API_*` for Scribe)
+overrides them. The built-in default is Neuralwatt (`NEURALWATT_API_KEY`) with
+`glm-5.3-flash`. `DAFTPROMPT_PROVIDER=cerebras` with `CEREBRAS_API_KEY` selects
+Cerebras Chat Completions for every agent; `gpt-oss-120b` is the model default
+for that provider.
 The full environment table, a curl example, the result shape, and the error
 mapping are in [api.md](api.md). The API maps explicit `ParseError` variants to
 400, 413, 422, 502, 504, or 500 and never returns a partly valid graph. Tests
@@ -472,9 +473,9 @@ without LLM credentials. Live Explainer tests remain explicitly opt-in.
 Groq is also available in the API and both evaluation binaries. Use provider
 `groq`, model `openai/gpt-oss-20b`, and `GROQ_API_KEY`; the optional
 `GROQ_BASE_URL` defaults to `https://api.groq.com/openai/v1`. For Scribe evaluations,
-set `DAFTPROMPT_EVAL_PROVIDER=groq`; for Explainer evaluations, explicitly set both
-`DAFTPROMPT_EXPLAINER_PROVIDER=groq` and
-`DAFTPROMPT_EXPLAINER_MODEL=openai/gpt-oss-20b`. See [API setup](api.md#groq-configuration).
+set `DAFTPROMPT_EVAL_PROVIDER=groq`; for Explainer evaluations, set
+`DAFTPROMPT_EXPLAINER_PROVIDER=groq` (or the shared `DAFTPROMPT_PROVIDER=groq`);
+the model defaults to `openai/gpt-oss-20b`. See [API setup](api.md#groq-configuration).
 
 ### Briefing provider output failures
 

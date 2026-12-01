@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use daftprompt_api::{ApiConfig, AppState, router};
 use daftprompt_core::llm::{
-    DEFAULT_PROVIDER, ModelSettings, build_model, default_model, env_string,
+    DEFAULT_PROVIDER, ModelSettings, build_model, env_string, resolve_model_settings,
 };
 use daftprompt_core::project_tools::FsProject;
 use daftprompt_core::{
@@ -222,8 +222,11 @@ impl Settings {
             .parse()
             .map_err(|error| format!("DAFTPROMPT_API_ADDR expects an IP:port address: {error}"))?;
 
-        let provider =
-            env_string("DAFTPROMPT_API_PROVIDER").unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
+        // Scribe's own pair, then the shared DAFTPROMPT_PROVIDER / DAFTPROMPT_MODEL.
+        let ModelSettings { provider, model } =
+            resolve_model_settings("DAFTPROMPT_API_PROVIDER", "DAFTPROMPT_API_MODEL", |name| {
+                std::env::var(name).ok()
+            });
 
         let project_root = match env_string("DAFTPROMPT_PROJECT_ROOT") {
             Some(value) => {
@@ -242,8 +245,7 @@ impl Settings {
             project_root,
             db_path: env_string("DAFTPROMPT_DB_PATH").map(PathBuf::from),
             addr,
-            model: env_string("DAFTPROMPT_API_MODEL")
-                .unwrap_or_else(|| default_model(&provider).to_owned()),
+            model,
             provider,
             max_input_bytes: env_usize("DAFTPROMPT_API_MAX_INPUT_BYTES", DEFAULT_MAX_INPUT_BYTES)?,
             max_segments: env_usize("DAFTPROMPT_API_MAX_SEGMENTS", DEFAULT_MAX_SEGMENTS)?,

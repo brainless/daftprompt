@@ -25,13 +25,13 @@ rustup toolchain install nightly-2026-10-25 \
   --component rustfmt \
   --component clippy
 
-OPENAI_API_KEY=... cargo run -p daftprompt-api
+NEURALWATT_API_KEY=... cargo run -p daftprompt-api
 ```
 
 The default bind address is `127.0.0.1:8080`:
 
 ```text
-daftprompt-api listening on http://127.0.0.1:8080 (provider openai, model gpt-4o-mini, input limit 32768 bytes / 1000 segments, 3 attempt(s), timeout 60s)
+daftprompt-api listening on http://127.0.0.1:8080 (provider neuralwatt, model glm-5.3-flash, input limit 32768 bytes / 1000 segments, 3 attempt(s), timeout 60s)
 ```
 
 The running service calls the model. Ordinary tests do not need credentials;
@@ -48,8 +48,10 @@ this command does.
 | `GROQ_API_KEY` | required for `groq` | Bearer key for Groq |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Optional override |
 | `DAFTPROMPT_API_ADDR` | `127.0.0.1:8080` | Bind address (`IP:port`). Keep it on loopback unless you add your own access control |
-| `DAFTPROMPT_API_PROVIDER` | `openai` | `openai`, `neuralwatt`, `cerebras`, or `groq`; recorded as `run.provider` |
-| `DAFTPROMPT_API_MODEL` | `gpt-4o-mini` (`glm-5.3-flash` for `neuralwatt`, `gpt-oss-120b` for `cerebras`, `openai/gpt-oss-20b` for `groq`) | Model identifier recorded as `run.model` |
+| `DAFTPROMPT_PROVIDER` | `neuralwatt` | Shared provider for every agent (Scribe, Explainer, Chronicler, Surveyor, Operator) without its own provider variable: `openai`, `neuralwatt`, `cerebras`, or `groq` |
+| `DAFTPROMPT_MODEL` | the provider's default: `glm-5.3-flash` for `neuralwatt`, `gpt-4o-mini` for `openai`, `gpt-oss-120b` for `cerebras`, `openai/gpt-oss-20b` for `groq` | Shared model for every agent without its own model variable. An agent that selects a different provider does not inherit it and uses that provider's default |
+| `DAFTPROMPT_API_PROVIDER` | shared default | Scribe's provider override; recorded as `run.provider` |
+| `DAFTPROMPT_API_MODEL` | shared default | Scribe's model override; recorded as `run.model` |
 | `DAFTPROMPT_API_MAX_INPUT_BYTES` | `32768` | UTF-8 byte limit for the submitted text; oversized text is rejected, never truncated |
 | `DAFTPROMPT_API_MAX_SEGMENTS` | `1000` | `\n`-separated segment limit |
 | `DAFTPROMPT_API_MAX_ATTEMPTS` | `3` | Total attempts for invalid model output; provider errors and timeouts are never retried |
@@ -68,9 +70,8 @@ model with Rig's explicit Chat Completions wire
 
 ```sh
 # .env
-DAFTPROMPT_API_PROVIDER=neuralwatt
+# neuralwatt / glm-5.3-flash is the built-in default for every agent
 NEURALWATT_API_KEY=...
-# DAFTPROMPT_API_MODEL defaults to glm-5.3-flash
 cargo run -p daftprompt-api
 ```
 
@@ -81,13 +82,11 @@ uses `https://api.cerebras.ai/v1`. Its
 [tool-calling guide](https://inference-docs.cerebras.ai/capabilities/tool-use)
 lists `gpt-oss-120b` with required tool choice and multi-turn tool calls. Scribe's
 schema-defined `submit` tool and Explainer's project/output tools use Rig's
-Chat Completions wire. The local `.env` can select Cerebras for both agents:
+Chat Completions wire. The local `.env` can select Cerebras for every agent:
 
 ```sh
-DAFTPROMPT_API_PROVIDER=cerebras
-DAFTPROMPT_API_MODEL=gpt-oss-120b
-DAFTPROMPT_EXPLAINER_PROVIDER=cerebras
-DAFTPROMPT_EXPLAINER_MODEL=gpt-oss-120b
+DAFTPROMPT_PROVIDER=cerebras
+DAFTPROMPT_MODEL=gpt-oss-120b
 CEREBRAS_API_KEY=... # provide your own key
 cargo build --release -p daftprompt-api
 ./target/release/daftprompt-api
@@ -344,8 +343,8 @@ The response is a `ClarifyResult`:
 
 | variable | default | meaning |
 | --- | --- | --- |
-| `DAFTPROMPT_EXPLAINER_PROVIDER` | `neuralwatt` | `openai`, `neuralwatt`, `cerebras`, or `groq`; recorded as `run.provider`. Independent of `DAFTPROMPT_API_PROVIDER` |
-| `DAFTPROMPT_EXPLAINER_MODEL` | `glm-5.3-flash` | Model identifier recorded as `run.model`; select `gpt-oss-120b` for Cerebras |
+| `DAFTPROMPT_EXPLAINER_PROVIDER` | shared default (`DAFTPROMPT_PROVIDER`, else `neuralwatt`) | `openai`, `neuralwatt`, `cerebras`, or `groq`; recorded as `run.provider`. Independent of `DAFTPROMPT_API_PROVIDER` |
+| `DAFTPROMPT_EXPLAINER_MODEL` | shared default (`DAFTPROMPT_MODEL`, else the provider's default model) | Model identifier recorded as `run.model`; select `gpt-oss-120b` for Cerebras |
 | `DAFTPROMPT_PROJECT_ROOT` | unset | Fallback directory for requests without `project_id`. Must exist and be a directory or startup fails. A request's `project_id` takes precedence over it. Unset means such requests are text-only; a hosted deployment would leave it unset so every folder goes through the registry and policy |
 
 Credentials are the provider's own variables (`NEURALWATT_API_KEY`,
@@ -541,9 +540,9 @@ The preserved, unused tool-based Chronicler path exposes `git_log` and `git_show
 
 | variable | default | meaning |
 | --- | --- | --- |
-| `DAFTPROMPT_CHRONICLER_PROVIDER` | `neuralwatt` | `openai`, `neuralwatt`, `cerebras`, or `groq`; recorded as `run.provider`. Same default as the Explainer, independent of the other agents |
+| `DAFTPROMPT_CHRONICLER_PROVIDER` | shared default (`DAFTPROMPT_PROVIDER`, else `neuralwatt`) | `openai`, `neuralwatt`, `cerebras`, or `groq`; recorded as `run.provider`. Independent of the other agents' overrides |
 | `DAFTPROMPT_CHRONICLER_COMMIT_COUNT` | `10` | Latest commits supplied by Rust; positive integer, clamped to git limits |
-| `DAFTPROMPT_CHRONICLER_MODEL` | `glm-5.3-flash` | Model identifier recorded as `run.model` |
+| `DAFTPROMPT_CHRONICLER_MODEL` | shared default (`DAFTPROMPT_MODEL`, else the provider's default model) | Model identifier recorded as `run.model` |
 
 Credentials are the provider's own variables, shared with Scribe and Explainer. Startup builds the Chronicler's client too, so with the defaults `NEURALWATT_API_KEY` must be present. Startup logs its provider and model:
 
@@ -555,8 +554,8 @@ The Surveyor is configured the same way, independently:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DAFTPROMPT_SURVEYOR_PROVIDER` | `neuralwatt` | Provider recorded as `run.provider` |
-| `DAFTPROMPT_SURVEYOR_MODEL` | `glm-5.3-flash` | Model recorded as `run.model` |
+| `DAFTPROMPT_SURVEYOR_PROVIDER` | shared default (`DAFTPROMPT_PROVIDER`, else `neuralwatt`) | Provider recorded as `run.provider` |
+| `DAFTPROMPT_SURVEYOR_MODEL` | shared default (`DAFTPROMPT_MODEL`, else the provider's default model) | Model recorded as `run.model` |
 | `DAFTPROMPT_SURVEYOR_STRATEGY` | `chat` | Experimental tool strategy, `chat` or `restate`; see `docs/development.md`. `restate` returns a summary without citations and reports prompt version `surveyor-restate-v1`. Part of the cache identity |
 
 ```text
@@ -638,8 +637,8 @@ The Operator is configured independently:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DAFTPROMPT_OPERATOR_PROVIDER` | `neuralwatt` | Provider recorded as `run.provider` |
-| `DAFTPROMPT_OPERATOR_MODEL` | `glm-5.3-flash` | Model recorded as `run.model` |
+| `DAFTPROMPT_OPERATOR_PROVIDER` | shared default (`DAFTPROMPT_PROVIDER`, else `neuralwatt`) | Provider recorded as `run.provider` |
+| `DAFTPROMPT_OPERATOR_MODEL` | shared default (`DAFTPROMPT_MODEL`, else the provider's default model) | Model recorded as `run.model` |
 
 ```text
 daftprompt-api POST /projects/{id}/commands: operator provider neuralwatt, model glm-5.3-flash
@@ -703,13 +702,11 @@ The provider factory itself (`daftprompt_core::llm::build_model`) reads the prov
 Groq uses its [OpenAI-compatible endpoint](https://console.groq.com/docs/openai)
 with Rig's Chat Completions client. The model
 [`openai/gpt-oss-20b` supports tool calling](https://console.groq.com/docs/tool-use/overview),
-including the local tools used by Scribe and Explainer. Set both agents explicitly:
+including the local tools used by Scribe and Explainer. Select it for every agent:
 
 ```dotenv
-DAFTPROMPT_API_PROVIDER=groq
-DAFTPROMPT_API_MODEL=openai/gpt-oss-20b
-DAFTPROMPT_EXPLAINER_PROVIDER=groq
-DAFTPROMPT_EXPLAINER_MODEL=openai/gpt-oss-20b
+DAFTPROMPT_PROVIDER=groq
+DAFTPROMPT_MODEL=openai/gpt-oss-20b
 GROQ_API_KEY=your-key
 # GROQ_BASE_URL=https://api.groq.com/openai/v1
 ```

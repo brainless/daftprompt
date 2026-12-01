@@ -5,10 +5,10 @@ use std::time::Duration;
 use crate::project_tools::ProjectToolConfig;
 use crate::scribe::{DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_SEGMENTS};
 
-/// Default provider: Explainer's choice is independent of Scribe's.
-pub const DEFAULT_PROVIDER: &str = "neuralwatt";
-/// Default model on [`DEFAULT_PROVIDER`].
-pub const DEFAULT_MODEL: &str = "glm-5.3-flash";
+/// Built-in provider, shared by every agent: [`crate::llm::DEFAULT_PROVIDER`].
+pub const DEFAULT_PROVIDER: &str = crate::llm::DEFAULT_PROVIDER;
+/// Built-in model on [`DEFAULT_PROVIDER`]: [`crate::llm::DEFAULT_MODEL`].
+pub const DEFAULT_MODEL: &str = crate::llm::DEFAULT_MODEL;
 /// Environment variable overriding the provider.
 pub const PROVIDER_ENV: &str = "DAFTPROMPT_EXPLAINER_PROVIDER";
 /// Environment variable overriding the model.
@@ -91,27 +91,21 @@ impl ExplainerConfig {
         Self::default()
     }
 
-    /// The defaults with provider and model overridden by
-    /// `DAFTPROMPT_EXPLAINER_PROVIDER` and `DAFTPROMPT_EXPLAINER_MODEL`.
-    /// Blank values are ignored. No credential is read here.
+    /// The defaults with provider and model resolved by
+    /// [`resolve_model_settings`](crate::llm::resolve_model_settings):
+    /// `DAFTPROMPT_EXPLAINER_PROVIDER` / `DAFTPROMPT_EXPLAINER_MODEL`, then the
+    /// shared `DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`. Blank values are
+    /// ignored. No credential is read here.
     pub fn from_env() -> Self {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
     /// Like [`from_env`](Self::from_env) over any variable lookup.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
-        let get = |name: &str| {
-            lookup(name)
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        };
         let mut config = Self::default();
-        if let Some(provider) = get(PROVIDER_ENV) {
-            config.provider = Some(provider);
-        }
-        if let Some(model) = get(MODEL_ENV) {
-            config.model = Some(model);
-        }
+        let settings = crate::llm::resolve_model_settings(PROVIDER_ENV, MODEL_ENV, &lookup);
+        config.provider = Some(settings.provider);
+        config.model = Some(settings.model);
         config
     }
 
@@ -187,7 +181,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_independent_of_scribe() {
+    fn built_in_defaults() {
         let config = ExplainerConfig::default();
         assert_eq!(config.provider.as_deref(), Some("neuralwatt"));
         assert_eq!(config.model.as_deref(), Some("glm-5.3-flash"));
@@ -203,11 +197,32 @@ mod tests {
             _ => None,
         });
         assert_eq!(config.provider.as_deref(), Some("openai"));
-        assert_eq!(config.model.as_deref(), Some("glm-5.3-flash"));
+        // A provider override without a model uses that provider's default.
+        assert_eq!(config.model.as_deref(), Some("gpt-4o-mini"));
 
         let config = ExplainerConfig::from_lookup(|name| {
             (name == MODEL_ENV).then(|| " other-model ".to_owned())
         });
         assert_eq!(config.model.as_deref(), Some("other-model"));
+    }
+
+    #[test]
+    fn shared_variables_apply_unless_the_agent_overrides_them() {
+        let config = ExplainerConfig::from_lookup(|name| match name {
+            crate::llm::PROVIDER_ENV => Some("cerebras".to_owned()),
+            crate::llm::MODEL_ENV => Some("shared-model".to_owned()),
+            _ => None,
+        });
+        assert_eq!(config.provider.as_deref(), Some("cerebras"));
+        assert_eq!(config.model.as_deref(), Some("shared-model"));
+
+        let config = ExplainerConfig::from_lookup(|name| match name {
+            crate::llm::PROVIDER_ENV => Some("cerebras".to_owned()),
+            crate::llm::MODEL_ENV => Some("shared-model".to_owned()),
+            MODEL_ENV => Some("explainer-model".to_owned()),
+            _ => None,
+        });
+        assert_eq!(config.provider.as_deref(), Some("cerebras"));
+        assert_eq!(config.model.as_deref(), Some("explainer-model"));
     }
 }

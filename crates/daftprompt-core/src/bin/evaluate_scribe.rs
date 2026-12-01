@@ -40,6 +40,7 @@ use daftprompt_core::eval::{
     FixtureRun, FixtureStatus, Prediction, Report, RunMetadata, default_fixture_dir, evaluate,
     load_fixtures, now_timestamp,
 };
+use daftprompt_core::llm::{ModelSettings, resolve_model_settings};
 use daftprompt_core::{
     DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, PROMPT_VERSION, Scribe, ScribeConfig,
 };
@@ -52,11 +53,6 @@ const PROVIDER_OPENAI: &str = "openai";
 const PROVIDER_NEURALWATT: &str = "neuralwatt";
 const PROVIDER_CEREBRAS: &str = "cerebras";
 const PROVIDER_GROQ: &str = "groq";
-const DEFAULT_PROVIDER: &str = PROVIDER_OPENAI;
-const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
-const DEFAULT_NEURALWATT_MODEL: &str = "qwen3.6-35b-fast";
-const DEFAULT_CEREBRAS_MODEL: &str = "gpt-oss-120b";
-const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-20b";
 /// Neuralwatt's OpenAI-compatible base URL (<https://docs.neuralwatt.com/api/overview.md>).
 const DEFAULT_NEURALWATT_BASE_URL: &str = "https://api.neuralwatt.com/v1";
 const DEFAULT_CEREBRAS_BASE_URL: &str = "https://api.cerebras.ai/v1";
@@ -92,10 +88,12 @@ async fn run() -> Result<ExitCode, String> {
         return Err("the selected fixture set is empty".to_owned());
     }
 
-    let provider =
-        env_string("DAFTPROMPT_EVAL_PROVIDER").unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
-    let model =
-        env_string("DAFTPROMPT_EVAL_MODEL").unwrap_or_else(|| default_model(&provider).to_owned());
+    // The evaluation's own pair, then the shared DAFTPROMPT_PROVIDER / DAFTPROMPT_MODEL.
+    let ModelSettings { provider, model } = resolve_model_settings(
+        "DAFTPROMPT_EVAL_PROVIDER",
+        "DAFTPROMPT_EVAL_MODEL",
+        |name| env::var(name).ok(),
+    );
     let max_attempts = env_u32("DAFTPROMPT_EVAL_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS)?;
     let timeout_secs = env_u64("DAFTPROMPT_EVAL_TIMEOUT_SECS", DEFAULT_TIMEOUT.as_secs())?;
     let timeout = Duration::from_secs(timeout_secs);
@@ -292,28 +290,6 @@ fn build_model(provider: &str, model: &str) -> Result<DynModel<Completion>, Stri
             Ok(client.completion(model.to_owned()).into())
         }
         _ => Err(format!("unsupported provider {provider:?}")),
-    }
-}
-
-fn default_model(provider: &str) -> &'static str {
-    match provider {
-        PROVIDER_NEURALWATT => DEFAULT_NEURALWATT_MODEL,
-        PROVIDER_CEREBRAS => DEFAULT_CEREBRAS_MODEL,
-        PROVIDER_GROQ => DEFAULT_GROQ_MODEL,
-        _ => DEFAULT_OPENAI_MODEL,
-    }
-}
-
-#[cfg(test)]
-mod provider_tests {
-    use super::*;
-
-    #[test]
-    fn model_defaults_include_cerebras() {
-        assert_eq!(default_model(PROVIDER_OPENAI), DEFAULT_OPENAI_MODEL);
-        assert_eq!(default_model(PROVIDER_NEURALWATT), DEFAULT_NEURALWATT_MODEL);
-        assert_eq!(default_model(PROVIDER_CEREBRAS), "gpt-oss-120b");
-        assert_eq!(default_model(PROVIDER_GROQ), "openai/gpt-oss-20b");
     }
 }
 
