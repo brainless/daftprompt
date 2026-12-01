@@ -654,3 +654,33 @@ async fn preloaded_manifests_support_documented_commands_without_model_reads() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_detected_command_keeps_the_kind_rust_derived() {
+    // Candidate 1 is `cargo build --workspace` (build); 6 is `pnpm install`
+    // in `web` (setup). The model's kinds are overridden.
+    let stub = Stub::always(
+        read_readme(),
+        extraction(
+            vec![file("README.md", 5, 5)],
+            vec![
+                detected("build", "cargo build --workspace", CommandKind::Run, 1),
+                ExtractedCommand {
+                    working_dir: Some("web".to_owned()),
+                    ..detected("install", "pnpm install", CommandKind::Other, 6)
+                },
+                // A documented command keeps the model's kind.
+                ExtractedCommand {
+                    kind: CommandKind::Setup,
+                    ..documented("site", "make site", vec![1])
+                },
+            ],
+        ),
+    );
+    let result = run(&stub).await.unwrap();
+    let kinds: Vec<CommandKind> = result.commands.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![CommandKind::Build, CommandKind::Setup, CommandKind::Setup]
+    );
+}

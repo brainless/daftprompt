@@ -683,12 +683,26 @@ The response is a `CommandsResult`: the `BriefingResult` fields of `/overview` (
       "language": null,
       "origin": "documented",
       "citation_indexes": [1]
+    },
+    {
+      "id": "cmd-18f3a2c4-2",
+      "label": "install",
+      "command": "pnpm install",
+      "working_dir": "web",
+      "kind": "setup",
+      "language": "typescript",
+      "origin": "detected",
+      "citation_indexes": [3]
     }
+  ],
+  "setup_checks": [
+    { "command_id": "cmd-18f3a2c4-2", "state": "done", "checked_path": "web/node_modules" }
   ]
 }
 ```
 
-- `kind` is `setup`, `build`, `run`, `dev`, `test`, `lint`, `format` or `other` (a type check is `lint`).
+- `kind` is `setup`, `build`, `run`, `dev`, `test`, `lint`, `format` or `other` (a type check is `lint`). A detected command keeps the kind Rust derived from its manifest; the model's `kind` is used only when Rust's is `other` and for documented commands. `package.json` scripts named `setup…` or `bootstrap…` are `setup`.
+- `setup_checks` (delivery metadata next to `cache`, omitted when empty) says, for each `setup` command Rust can check, whether its effect is present in the **requested** path's folder: `done` or `missing`, with the root-relative `checked_path`. It is computed on every response, fresh or reused from storage or another path, and is never stored, so running `npm install` shows up on the next request without a new model run. Recognized commands: `npm`/`pnpm`/`yarn`/`bun` `install` (`i`, `ci`, bare `yarn`) → `node_modules`; `python3 -m venv <dir>`, `uv venv [dir]`, `uv sync` → `<dir>/pyvenv.cfg` (default `.venv`); `<venv>/bin/pip install …` (or `python -m pip install`) → a distribution other than `pip`/`setuptools`/`wheel` in the environment's `site-packages`; `poetry install` → `.venv/pyvenv.cfg`, reported only when present (Poetry environments usually live outside the project); `cp <template> <file>` → `<file>`. Any other setup command, or one with shell operators or quoting, has no entry. `done` means the trace exists, not that it is up to date. The checks only test whether fixed paths exist (and list one `site-packages` directory), read no file, run nothing, and never follow a symbolic link out of the root.
 - `origin` is `detected` (a manifest candidate; `language` is set) or `documented` (backed by the model's file citations; `language` is `null`).
 - `working_dir` is root-relative; `""` is the project root.
 - `citation_indexes` are 1-based `index` values of the result's `citations`. They are never empty: a detected command points at a file citation for its manifest lines that Rust appended after the model's citations (computed from the manifest, with the content hash and a whole-line range); a documented command points at the model's own validated citations.

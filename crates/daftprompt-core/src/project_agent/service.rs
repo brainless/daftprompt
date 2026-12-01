@@ -18,7 +18,8 @@
 //! repeats the profile, the preload, the Operator command candidates, and the
 //! model's file-tool calls against the requested path (see
 //! [`reuse`](super::reuse)); that replay, not `git status`, establishes
-//! equivalence.
+//! equivalence. Operator results also carry `setup_checks`, computed against
+//! the requested folder on every delivery, fresh or reused, and never stored.
 
 use std::sync::Arc;
 
@@ -26,12 +27,13 @@ use std::path::Path;
 
 use daftprompt_types::{
     AgentTaskRequest, BriefingResult, CacheDelivery, CacheKind, CommandsResult, Delivered,
-    ParseError,
+    ParseError, ProjectCommand, SetupCheck,
 };
 
 use super::{Briefer, CommandsBriefer, is_default_task, request_key};
 use crate::access::ProjectScope;
 use crate::git_tools::{GitToolConfig, RepoIdentity, SubprocessGit};
+use crate::languages::setup_checks;
 use crate::store::{
     CandidateQuery, NewResponse, ResponseMeta, ResponseOutcome, ReuseInputsV1, Store, StoreError,
     StoredAgent, StoredAgentResponseV1, StoredResult,
@@ -130,6 +132,7 @@ impl BriefingService {
                 result,
                 project_path_id: Some(scope.project_path_id.clone()),
                 cache: Some(cache),
+                setup_checks: Vec::new(),
             });
         }
         let (result, inputs) = briefer
@@ -177,10 +180,13 @@ impl BriefingService {
                 )
                 .await
         {
+            // Checked against the requested folder, never taken from storage.
+            let setup_checks = setup_checks_for(scope, &result.commands).await;
             return Ok(Delivered {
                 result,
                 project_path_id: Some(scope.project_path_id.clone()),
                 cache: Some(cache),
+                setup_checks,
             });
         }
         let (result, inputs) = briefer
@@ -199,7 +205,10 @@ impl BriefingService {
                 &result.briefing.run.id,
             )
             .await?;
-        Ok(deliver(result, scope, origin, meta))
+        let setup_checks = setup_checks_for(scope, &result.commands).await;
+        let mut delivered = deliver(result, scope, origin, meta);
+        delivered.setup_checks = setup_checks;
+        Ok(delivered)
     }
 
     /// The keys and, when the scope covers its whole registered path, the
@@ -487,7 +496,18 @@ fn deliver<T>(
         result,
         project_path_id: (origin == ScopeOrigin::Registered).then(|| scope.project_path_id.clone()),
         cache: meta.map(|meta| cache_delivery(scope, &meta, CacheKind::Fresh)),
+        setup_checks: Vec::new(),
     }
+}
+
+/// Which setup commands have been run in the scope's folder. Filesystem
+/// checks only, off the async runtime; a failed task yields no checks.
+async fn setup_checks_for(scope: &ProjectScope, commands: &[ProjectCommand]) -> Vec<SetupCheck> {
+    let root = scope.root.clone();
+    let commands = commands.to_vec();
+    tokio::task::spawn_blocking(move || setup_checks(&root, &commands))
+        .await
+        .unwrap_or_default()
 }
 
 fn cache_delivery(scope: &ProjectScope, meta: &ResponseMeta, kind: CacheKind) -> CacheDelivery {

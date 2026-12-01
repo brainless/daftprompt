@@ -113,6 +113,8 @@ impl OperatorConfig {
             "max_prompt_bytes": self.max_prompt_bytes,
             "max_commands": self.max_commands,
             "tools": self.tools.cache_settings(),
+            // Version 2: a detected command keeps its candidate's kind.
+            "command_kinds": 2,
         })
     }
 

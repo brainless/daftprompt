@@ -283,7 +283,10 @@ captured_at, kind: fresh | same_path | other_path }`. A reused response stays
 owned by its generating path (its row is neither copied nor rewritten) and keeps
 its original run ids, so `source_path_id` and `response_id` name the row and a
 client can tell a reuse from a new model run. The GUI reads this metadata to
-label reused sections and otherwise ignores it.
+label reused sections and otherwise ignores it. Operator deliveries also carry
+`setup_checks` (`{ command_id, state: done | missing, checked_path }`), which
+Rust computes against the requested folder on every delivery and never stores:
+whether a setup command has been run depends on the checkout, not on the result.
 
 ### Access control (not implemented)
 

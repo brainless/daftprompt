@@ -12,11 +12,13 @@
 //! documentation files into a [`ProjectProfile`], with no model call.
 //! [`command_candidates`] parses each language's manifests into
 //! [`CommandCandidate`]s: the commands the project supports, with the manifest
-//! lines they came from. Nothing is ever run.
+//! lines they came from. [`setup_checks`] tells whether the setup commands
+//! among them have already been run in a folder. Nothing is ever run.
 
 mod python;
 mod rust;
 mod scan;
+mod setup;
 mod typescript;
 
 use std::path::Path;
@@ -26,6 +28,8 @@ use serde::Serialize;
 pub use daftprompt_types::{
     CommandKind, LanguageDetection, LanguageId, LanguageProject, ProjectProfile,
 };
+
+pub use setup::setup_checks;
 
 use crate::project_tools::{FsProject, ProjectFiles, ProjectToolConfig, Scope, ToolError};
 

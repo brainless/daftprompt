@@ -27,7 +27,7 @@ pub mod profile;
 pub mod project;
 pub mod request;
 
-pub use delivery::{CacheDelivery, CacheKind, Delivered};
+pub use delivery::{CacheDelivery, CacheKind, Delivered, SetupCheck, SetupState};
 pub use error::ParseError;
 pub use extraction::{
     AnnotationKind, BriefingCitation, BriefingExtraction, CommandKind, CommandsExtraction,
