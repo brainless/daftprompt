@@ -27,7 +27,7 @@
 //! Usage:
 //!
 //! ```text
-//! evaluate-scribe [--fixtures DIR] [--output FILE] [--limit N]
+//! evaluate-scribe [--project-grounded] [--fixtures DIR] [--output FILE] [--limit N]
 //! ```
 
 use std::env;
@@ -37,8 +37,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use daftprompt_core::eval::{
-    FixtureRun, FixtureStatus, Prediction, Report, RunMetadata, default_fixture_dir, evaluate,
-    load_fixtures, now_timestamp,
+    FixtureRun, FixtureStatus, GroundedReport, Prediction, Report, RunMetadata,
+    default_fixture_dir, default_grounded_dir, evaluate, load_fixtures, load_grounded,
+    now_timestamp, run_comparison, totals,
 };
 use daftprompt_core::llm::{ModelSettings, resolve_model_settings};
 use daftprompt_core::{
@@ -78,6 +79,10 @@ async fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     };
+
+    if options.project_grounded {
+        return run_grounded(&options).await;
+    }
 
     let mut fixtures = load_fixtures(&options.fixtures)
         .map_err(|error| format!("could not load fixtures: {error}"))?;
@@ -248,6 +253,141 @@ async fn run() -> Result<ExitCode, String> {
     )
 }
 
+/// The Epic 008 comparison: every project-grounded fixture parsed without and
+/// with its fixed project context. Same gating, provider settings, and report
+/// path as the plain evaluation; `scribe-v4` only (the v3 prompt has no context).
+async fn run_grounded(options: &Options) -> Result<ExitCode, String> {
+    let set = load_grounded(&options.fixtures)
+        .map_err(|error| format!("could not load the project-grounded fixtures: {error}"))?;
+    let mut set = set;
+    if let Some(limit) = options.limit {
+        set.fixtures.truncate(limit);
+    }
+    let ModelSettings { provider, model } = resolve_model_settings(
+        "DAFTPROMPT_EVAL_PROVIDER",
+        "DAFTPROMPT_EVAL_MODEL",
+        |name| env::var(name).ok(),
+    );
+    let max_attempts = env_u32("DAFTPROMPT_EVAL_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS)?;
+    let timeout = Duration::from_secs(env_u64(
+        "DAFTPROMPT_EVAL_TIMEOUT_SECS",
+        DEFAULT_TIMEOUT.as_secs(),
+    )?);
+    if env_string("DAFTPROMPT_EVAL_PROMPT_VERSION").is_some_and(|value| value != PROMPT_VERSION) {
+        return Err(format!(
+            "--project-grounded supports only DAFTPROMPT_EVAL_PROMPT_VERSION={PROMPT_VERSION}"
+        ));
+    }
+    let metadata = RunMetadata {
+        provider: Some(provider.clone()),
+        model: Some(model.clone()),
+        prompt_version: PROMPT_VERSION.to_owned(),
+        max_attempts,
+        timeout,
+        fixtures_path: options.fixtures.clone(),
+        generated_at: now_timestamp(),
+    };
+    let mut report = GroundedReport::new(metadata, set.clone());
+
+    if !env_flag("DAFTPROMPT_EVAL_LIVE") {
+        report.not_run = Some(
+            "DAFTPROMPT_EVAL_LIVE was not set, so no model was called and no model results are recorded."
+                .to_owned(),
+        );
+        write_report(&options.output, &report.render())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !matches!(
+        provider.as_str(),
+        PROVIDER_OPENAI | PROVIDER_NEURALWATT | PROVIDER_CEREBRAS | PROVIDER_GROQ
+    ) {
+        report.not_run = Some(format!(
+            "provider {provider:?} is not wired into this evaluation."
+        ));
+        write_report(&options.output, &report.render())?;
+        return Ok(ExitCode::from(2));
+    }
+    let completion_model = match build_model(&provider, &model) {
+        Ok(model) => model,
+        Err(error) => {
+            report.not_run = Some(format!(
+                "the live run could not start because provider credentials were unavailable: {error}"
+            ));
+            write_report(&options.output, &report.render())?;
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let config = ScribeConfig::new()
+        .with_provider(provider)
+        .with_model(model)
+        .with_max_attempts(max_attempts)
+        .with_timeout(timeout);
+    let scribe = Scribe::from_rig_model(config, completion_model);
+    println!(
+        "running {} project-grounded fixture(s), each without and with context",
+        set.fixtures.len()
+    );
+    report.runs = run_comparison(&scribe, &set, |run| {
+        let line = |label: &str, run: &FixtureRun| match &run.status {
+            FixtureStatus::Parsed(e) => format!(
+                "{label} ok labels {}/{} (predicted {}) spans {}/{} issues {} {:.1} ms",
+                e.label_lenient.matched,
+                e.label_lenient.expected,
+                e.label_lenient.predicted,
+                e.span_lenient.matched,
+                e.span_lenient.expected,
+                e.issues.len(),
+                run.latency_ms
+            ),
+            FixtureStatus::Failed { kind, .. } => {
+                format!("{label} FAIL {kind} {:.1} ms", run.latency_ms)
+            }
+        };
+        println!(
+            "{:<30} | {} | {} | bytes {} -> {}",
+            run.fixture_id,
+            line("without", &run.without),
+            line("with", &run.with),
+            run.input_bytes_without,
+            run.input_bytes_with
+        );
+    })
+    .await;
+    let (without, with) = totals(&report.runs);
+    println!(
+        "missed labels {} -> {}, false labels {} -> {}, invalid {} -> {}, mean latency {:.1} -> {:.1} ms, bytes {} -> {}",
+        without.missed_labels(),
+        with.missed_labels(),
+        without.false_labels(),
+        with.false_labels(),
+        without.invalid,
+        with.invalid,
+        without.mean_latency_ms(),
+        with.mean_latency_ms(),
+        without.input_bytes,
+        with.input_bytes
+    );
+    write_report(&options.output, &report.render())?;
+    Ok(if without.failed + with.failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn write_report(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    fs::write(path, content)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    println!("report written to {}", path.display());
+    Ok(())
+}
+
 /// Load `.env` if present: missing is fine, real environment variables win,
 /// and a malformed file is a startup error.
 fn load_dotenv() -> Result<(), String> {
@@ -311,12 +451,16 @@ struct Options {
     fixtures: PathBuf,
     output: PathBuf,
     limit: Option<usize>,
+    project_grounded: bool,
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut fixtures = default_fixture_dir();
     let mut output = default_output();
     let mut limit = None;
+    let mut project_grounded = false;
+    let mut fixtures_given = false;
+    let mut output_given = false;
     let mut args = args.peekable();
 
     while let Some(argument) = args.next() {
@@ -324,10 +468,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
             "--help" | "-h" => return Ok(None),
             "--fixtures" => {
                 fixtures = PathBuf::from(next_value(&mut args, "--fixtures")?);
+                fixtures_given = true;
             }
             "--output" => {
                 output = PathBuf::from(next_value(&mut args, "--output")?);
+                output_given = true;
             }
+            "--project-grounded" => project_grounded = true,
             "--limit" => {
                 let value = next_value(&mut args, "--limit")?;
                 let parsed: usize = value
@@ -342,10 +489,19 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         }
     }
 
+    if project_grounded {
+        if !fixtures_given {
+            fixtures = default_grounded_dir();
+        }
+        if !output_given {
+            output = output.with_file_name("project-grounded-baseline.md");
+        }
+    }
     Ok(Some(Options {
         fixtures,
         output,
         limit,
+        project_grounded,
     }))
 }
 
@@ -368,12 +524,17 @@ fn default_output() -> PathBuf {
 
 fn print_usage() {
     println!(
-        "Usage: evaluate-scribe [--fixtures DIR] [--output FILE] [--limit N]\n\
+        "Usage: evaluate-scribe [--project-grounded] [--fixtures DIR] [--output FILE] [--limit N]\n\
          \n\
          Runs Scribe over the annotated fixture set. Without DAFTPROMPT_EVAL_LIVE=1\n\
          it writes a baseline report and makes no model calls.\n\
          \n\
+         With --project-grounded it instead runs the Epic 008 comparison: each fixture in\n\
+         fixtures/project-grounded/cases is parsed without and with the fixed context in\n\
+         fixtures/project-grounded/context.json (--fixtures then names that directory).\n\
+         \n\
          Options:\n\
+           --project-grounded  compare parsing without and with project context\n\
            --fixtures DIR  fixture directory (default: crates/daftprompt-core/fixtures/scribe)\n\
            --output FILE   report path (default: docs/evaluations/scribe-baseline.md)\n\
            --limit N       evaluate only the first N fixtures, in file-name order\n\

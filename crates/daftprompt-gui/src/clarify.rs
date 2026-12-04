@@ -605,6 +605,7 @@ mod tests {
             run: run("scribe"),
             run_inputs: Vec::new(),
             tool_calls: Vec::new(),
+            context_sources: Vec::new(),
         }
     }
 

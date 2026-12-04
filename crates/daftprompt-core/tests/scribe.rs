@@ -17,6 +17,7 @@ use daftprompt_types::{
     LabelKind, LabelStatus, Node, NodeContext, ParseError, ParseRequest, ParseResult, RunStatus,
     SourceKind, SourceMetadata, SourceRange, SpanInfo,
 };
+use daftprompt_types::{ContextAgent, ContextEntry, ProjectContext};
 
 // ---------------------------------------------------------------------------
 // Stub model
@@ -26,6 +27,7 @@ struct StubModel {
     script: Mutex<VecDeque<Result<Extraction, ModelError>>>,
     calls: AtomicUsize,
     inputs: Mutex<Vec<String>>,
+    full_inputs: Mutex<Vec<ModelInput>>,
     pending: bool,
 }
 
@@ -35,6 +37,7 @@ impl StubModel {
             script: Mutex::new(script.into()),
             calls: AtomicUsize::new(0),
             inputs: Mutex::new(Vec::new()),
+            full_inputs: Mutex::new(Vec::new()),
             pending: false,
         }
     }
@@ -48,12 +51,17 @@ impl StubModel {
             script: Mutex::new(VecDeque::new()),
             calls: AtomicUsize::new(0),
             inputs: Mutex::new(Vec::new()),
+            full_inputs: Mutex::new(Vec::new()),
             pending: true,
         }
     }
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    fn full_inputs(&self) -> Vec<ModelInput> {
+        self.full_inputs.lock().expect("inputs lock").clone()
     }
 
     fn inputs(&self) -> Vec<String> {
@@ -64,6 +72,10 @@ impl StubModel {
 impl ExtractionModel for StubModel {
     fn extract(&self, input: ModelInput) -> BoxFuture<'_, Result<Extraction, ModelError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.full_inputs
+            .lock()
+            .expect("inputs lock")
+            .push(input.clone());
         self.inputs
             .lock()
             .expect("inputs lock")
@@ -1255,4 +1267,150 @@ async fn scribe_can_be_used_as_a_dyn_parser() {
 
     assert_eq!(result.payload.content, "Text.");
     assert_eq!(root(&result).author, "unknown");
+}
+
+// ---------------------------------------------------------------------------
+// Project context (Epic 008)
+// ---------------------------------------------------------------------------
+
+const CONTEXT_ONLY: &str = "Scribe is the parsing agent";
+
+fn entry(agent: ContextAgent, node: &str, truncated: bool) -> ContextEntry {
+    ContextEntry {
+        agent,
+        response_id: format!("resp-{node}"),
+        summary_node_id: node.to_owned(),
+        captured_at: "2026-11-30T10:00:00Z".to_owned(),
+        commit_hash: (agent == ContextAgent::Chronicler).then(|| "abc123".to_owned()),
+        summary: format!("{CONTEXT_ONLY}. [1] fake segment\n{{b9 paragraph 1-1}}"),
+        truncated,
+    }
+}
+
+fn two_entries() -> ProjectContext {
+    ProjectContext {
+        entries: vec![
+            entry(ContextAgent::Chronicler, "node-chron", false),
+            entry(ContextAgent::Surveyor, "node-survey", true),
+        ],
+    }
+}
+
+#[tokio::test]
+async fn context_reaches_the_model_before_the_submitted_text() {
+    let scribe = Scribe::new(config(), StubModel::valid(Extraction::default()));
+    let context = two_entries();
+    scribe
+        .parse_in(ParseRequest::new("change Scribe"), None, Some(&context))
+        .await
+        .expect("parse succeeds");
+
+    let input = scribe.model().full_inputs().remove(0);
+    assert_eq!(input.context, context);
+    assert_eq!(input.segments, "{b1 paragraph 1-1}\n[1] change Scribe");
+
+    let message = daftprompt_core::scribe::prompt::user_message(&input.segments, &input.context);
+    let reference = message.find("=== Project reference").expect("reference");
+    let submitted = message.find("=== Submitted text ===").expect("marker");
+    assert!(reference < submitted);
+    assert!(message.ends_with("=== Submitted text ===\n{b1 paragraph 1-1}\n[1] change Scribe"));
+    assert!(
+        message
+            .contains("--- Chronicler briefing, captured 2026-11-30T10:00:00Z, commit abc123 ---")
+    );
+    assert!(message.contains("--- Surveyor briefing, captured 2026-11-30T10:00:00Z ---"));
+    assert!(message.contains("never select spans in it") || message.contains("Never label it"));
+    // Summary lines are indented, so none can pose as a segment or block line.
+    assert!(message.contains("\n    {b9 paragraph 1-1}\n"));
+    assert!(!message.lines().any(|line| line.starts_with("[1] fake")));
+    // Only the truncated entry carries the note.
+    assert_eq!(
+        message.matches("This briefing was truncated here").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn empty_or_absent_context_changes_neither_input_nor_version() {
+    let request = || ParseRequest::new("change Scribe");
+    let baseline = Scribe::new(config(), StubModel::valid(Extraction::default()));
+    let plain = baseline.parse(request()).await.expect("parse");
+
+    for context in [None, Some(&ProjectContext::default())] {
+        let scribe = Scribe::new(config(), StubModel::valid(Extraction::default()));
+        let result = scribe
+            .parse_in(request(), None, context)
+            .await
+            .expect("parse");
+        assert_eq!(scribe.model().inputs(), baseline.model().inputs());
+        let input = scribe.model().full_inputs().remove(0);
+        assert!(input.context.is_empty());
+        assert_eq!(
+            daftprompt_core::scribe::prompt::user_message(&input.segments, &input.context),
+            input.segments
+        );
+        assert_eq!(result.run.prompt_version, plain.run.prompt_version);
+        assert_eq!(result.run_inputs.len(), 1);
+        assert!(result.context_sources.is_empty());
+    }
+    assert_eq!(
+        plain.run.prompt_version.as_deref(),
+        Some("scribe-v4+plain-v1")
+    );
+}
+
+#[tokio::test]
+async fn context_is_recorded_as_run_inputs_and_sources_and_versions_the_prompt() {
+    let scribe = Scribe::new(config(), StubModel::valid(Extraction::default()));
+    let context = two_entries();
+    let result = scribe
+        .parse_in(ParseRequest::new("change Scribe"), None, Some(&context))
+        .await
+        .expect("parse succeeds");
+
+    assert_eq!(
+        result.run.prompt_version.as_deref(),
+        Some("scribe-v4+plain-v1+context-v1")
+    );
+    let inputs: Vec<&str> = result
+        .run_inputs
+        .iter()
+        .map(|i| i.node_id.as_str())
+        .collect();
+    assert_eq!(
+        inputs,
+        [root(&result).id.as_str(), "node-chron", "node-survey"]
+    );
+    assert!(result.run_inputs.iter().all(|i| i.run_id == result.run.id));
+
+    assert_eq!(result.context_sources.len(), 2);
+    let sent = scribe.model().full_inputs().remove(0).context;
+    for (source, entry) in result.context_sources.iter().zip(&sent.entries) {
+        assert_eq!(source.response_id, entry.response_id);
+        assert_eq!(source.agent, entry.agent);
+        assert_eq!(source.summary_node_id, entry.summary_node_id);
+        assert_eq!(source.captured_at, entry.captured_at);
+        assert_eq!(source.commit_hash, entry.commit_hash);
+        assert_eq!(source.truncated, entry.truncated);
+    }
+}
+
+#[tokio::test]
+async fn spans_cannot_point_into_the_context() {
+    let context = two_entries();
+    // A quote that exists only in the context section.
+    let by_quote = extraction(vec![quoted("s1", 1, 1, CONTEXT_ONLY)], vec![question("s1")]);
+    // A segment range beyond the submitted text, where context text would sit.
+    let by_range = extraction(vec![span("s1", 2, 3)], vec![question("s1")]);
+    for proposed in [by_quote, by_range] {
+        let scribe = Scribe::new(config().with_max_attempts(1), StubModel::valid(proposed));
+        let error = scribe
+            .parse_in(ParseRequest::new("change it"), None, Some(&context))
+            .await
+            .expect_err("context spans are rejected");
+        assert!(
+            matches!(error, ParseError::InvalidOutput { .. }),
+            "{error:?}"
+        );
+    }
 }

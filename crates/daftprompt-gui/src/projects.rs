@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use daftprompt_types::{Project, ProjectPath};
 
 use crate::api::ApiError;
-use crate::view::truncate_for_display;
+use crate::view::{ParseScope, truncate_for_display};
 
 /// Projects shown in the picker; the API returns them most recently opened first.
 pub const MENU_PROJECT_LIMIT: usize = 8;
@@ -164,6 +164,34 @@ impl Projects {
             project_id: project.id.clone(),
             path_id: self.current_path_id().map(str::to_owned),
         })
+    }
+
+    /// The names for `stamp`, resolved against the loaded project list (the
+    /// current project covers a list that has not loaded). The path appears
+    /// only when it is not the project's default. Falls back to the id when
+    /// the project is unknown.
+    pub fn describe(&self, stamp: &Stamp) -> ParseScope {
+        let project = self
+            .list
+            .iter()
+            .chain(self.current.as_ref())
+            .find(|project| project.id == stamp.project_id);
+        let Some(project) = project else {
+            return ParseScope {
+                project_name: stamp.project_id.clone(),
+                path: None,
+            };
+        };
+        let path = stamp
+            .path_id
+            .as_deref()
+            .filter(|id| *id != project.default_path_id)
+            .and_then(|id| project.paths.iter().find(|path| path.id == id))
+            .map(|path| path.root_path.clone());
+        ParseScope {
+            project_name: project.name.clone(),
+            path,
+        }
     }
 
     /// Choose one of the current project's paths. Returns whether the
@@ -421,6 +449,26 @@ mod tests {
 
     fn api_error(kind: &str) -> ApiError {
         ApiError::new(kind, "details")
+    }
+
+    #[test]
+    fn describe_resolves_names_and_shows_only_a_non_default_path() {
+        let mut projects = Projects::default();
+        projects.apply_list(Ok(vec![with_paths("a", "daftprompt")]));
+        let stamp = |path: &str| Stamp {
+            project_id: "a".to_owned(),
+            path_id: Some(path.to_owned()),
+        };
+        let default = projects.describe(&stamp("d"));
+        assert_eq!(default.project_name, "daftprompt");
+        assert_eq!(default.path, None);
+        let other = projects.describe(&stamp("w"));
+        assert_eq!(other.path.as_deref(), Some("/wt/daftprompt-feature"));
+        let unknown = projects.describe(&Stamp {
+            project_id: "zzz".to_owned(),
+            path_id: None,
+        });
+        assert_eq!(unknown.project_name, "zzz");
     }
 
     #[test]

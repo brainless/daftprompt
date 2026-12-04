@@ -203,6 +203,14 @@ fn graph_records_round_trip_as_json() {
             output_hash: None,
             created_at: "2026-10-31T00:00:01Z".to_owned(),
         }],
+        context_sources: vec![daftprompt_types::ContextSource {
+            response_id: "resp1".to_owned(),
+            agent: daftprompt_types::ContextAgent::Chronicler,
+            summary_node_id: "node-sum".to_owned(),
+            captured_at: "2026-11-30T10:00:00Z".to_owned(),
+            commit_hash: None,
+            truncated: true,
+        }],
     };
 
     let json = serde_json::to_string(&result).expect("serialize");
@@ -213,6 +221,18 @@ fn graph_records_round_trip_as_json() {
     assert_eq!(value["node_contexts"][0]["target"]["kind"], "payload");
     assert_eq!(value["labels"][0]["kind"], "question");
     assert_eq!(value["run"]["status"], "done");
+    assert_eq!(value["context_sources"][0]["agent"], "chronicler");
+    assert_eq!(value["context_sources"][0]["truncated"], true);
+    assert!(value["context_sources"][0].get("commit_hash").is_none());
+
+    // Results without sources omit the field, and old JSON still decodes.
+    let mut plain = result.clone();
+    plain.context_sources.clear();
+    let mut value = serde_json::to_value(&plain).expect("value");
+    assert!(value.get("context_sources").is_none());
+    value.as_object_mut().unwrap().remove("context_sources");
+    let decoded: ParseResult = serde_json::from_value(value).expect("decode");
+    assert!(decoded.context_sources.is_empty());
 }
 
 #[test]

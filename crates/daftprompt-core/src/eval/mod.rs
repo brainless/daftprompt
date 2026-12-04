@@ -13,6 +13,7 @@
 
 mod clarify;
 mod fixtures;
+mod grounded;
 mod prediction;
 mod report;
 mod scoring;
@@ -27,6 +28,10 @@ pub use clarify::{
 pub use fixtures::{
     ExpectedAnswerLink, ExpectedLabel, ExpectedSpan, Fixture, FixtureCategory, FixtureError,
     default_fixture_dir, load_fixtures,
+};
+pub use grounded::{
+    ArmTotals, GroundedError, GroundedReport, GroundedRun, GroundedSet, default_grounded_dir,
+    input_bytes, load_grounded, run_comparison, run_fixture, totals, validate_context,
 };
 pub use prediction::{ByteRange, PredictedAnswerLink, PredictedLabel, PredictedSpan, Prediction};
 pub use report::{FixtureRun, FixtureStatus, FixtureSummary, Report, RunMetadata};

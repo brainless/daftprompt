@@ -264,6 +264,44 @@ Deterministic tests cover fixture validation, every scoring rule with fake outco
 a stub-driven pass over every fixture: returning the annotated extraction through the
 normal Scribe pipeline must score exactly, without network access.
 
+### Project-grounded comparison (Epic 008 Task D)
+
+`crates/daftprompt-core/fixtures/project-grounded/` holds 8 chat fixtures about this repository
+(`cases/*.json`, the same format and loader validation as `fixtures/scribe/`, with 11 expected
+labels: 7 questions, 3 tasks, 1 recommendation, no assignees, one unlabelled status report) and one
+fixed context, `context.json`: a Chronicler-style and a Surveyor-style briefing of daftprompt written
+from the repository's docs and git log at `f7d99b4`. The context is shared by all fixtures, stays
+within the default caps (6 KiB per entry, 10 KiB total, untruncated), and is validated by
+`eval::validate_context`. The comparison parses every fixture twice with `Scribe::parse_in`, without
+and with the context, and reports missed and false labels (lenient spans), exact and lenient span
+precision/recall, assignees, invalid outputs and other failures, mean latency, and the byte length of
+the rendered user message (`prompt::user_message`) in both arms. It uses the same gating, provider
+and model settings, attempt budget and report writer as `evaluate-scribe`, and supports `scribe-v4`
+only.
+
+```sh
+DAFTPROMPT_EVAL_LIVE=1 \
+  cargo run -p daftprompt-core --features live-eval --bin evaluate-scribe -- \
+  --project-grounded --output docs/evaluations/project-grounded-<provider>-<model>.md
+```
+
+`DAFTPROMPT_EVAL_PROVIDER`/`DAFTPROMPT_EVAL_MODEL` (falling back to `DAFTPROMPT_PROVIDER`/`DAFTPROMPT_MODEL`),
+`DAFTPROMPT_EVAL_MAX_ATTEMPTS`, `DAFTPROMPT_EVAL_TIMEOUT_SECS`, the provider's API key and `.env` loading
+are exactly as in the table above; `--limit N` and `--fixtures DIR` (a directory with `cases/` and
+`context.json`) also work. Without `DAFTPROMPT_EVAL_LIVE` it writes a not-run report (default
+`docs/evaluations/project-grounded-baseline.md`) and calls no model. `tests/project_grounded.rs` covers fixture and context validation and the comparison
+logic with stub models, without credentials.
+
+The first live run ([neuralwatt / deepseek-v4.1-flash-speed](evaluations/project-grounded-neuralwatt-deepseek-v4-1-flash.md))
+produced identical labels in both arms (1 missed and 4 false labels each; lenient label P/R 71% /
+91%), with about 5.6 KB more user-message input per fixture and no latency cost. The current fixtures
+can be labelled without project knowledge, so they guard against regressions rather than measure a
+gain; fixtures whose meaning depends on the context are needed for that. The remaining errors are
+annotation disagreements, not context effects: `parse-endpoint-context` and
+`operator-setup-commands` leave a "should" statement unlabelled and keep "should @mira own the
+check?" inside a larger question span, and `scribe-take-project-id` expects a task where the model
+returns a recommendation. The expectations are kept as written so later runs stay comparable.
+
 ## Explainer grounding evaluation
 
 Cases live in `crates/daftprompt-core/fixtures/explainer/cases/` (one JSON file each) and the

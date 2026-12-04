@@ -17,6 +17,8 @@
 //! - [`surveyor`]: the files-and-documentation briefing agent (Epic 006).
 //! - [`operator`]: the commands briefing agent (Epic 006): candidates detected by
 //!   [`languages`], picked and labelled by the model, validated by Rust.
+//! - [`project_context`]: the latest stored Chronicler and Surveyor summaries of a
+//!   project path as bounded plain data (Epic 008).
 //! - [`llm`]: the provider factory that turns provider and model names into a Rig model.
 //! - [`project_tools`]: read-only `list_files`, `search`, and `read_file` with a
 //!   per-run call ledger, reusable by any agent, plus Rig adapters.
@@ -37,6 +39,7 @@ pub mod languages;
 pub mod llm;
 pub mod operator;
 pub mod project_agent;
+pub mod project_context;
 pub mod project_tools;
 pub mod scribe;
 pub mod store;
@@ -65,5 +68,6 @@ pub use operator::{Operator, OperatorConfig, OperatorModel, RigOperator};
 pub use project_agent::{
     Briefer, BriefingAgent, BriefingError, BriefingService, CommandsBriefer, ScopeOrigin,
 };
+pub use project_context::{ContextLimits, load as load_project_context};
 pub use store::{Store, StoreError, default_db_path};
 pub use surveyor::{RigSurveyor, Surveyor, SurveyorConfig, SurveyorModel};

@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "id": "crate-boundaries",
+  "category": "chat",
+  "note": "Project terms: the daftprompt-core / -api / -gui / -types crate roles; a future CLI client; the project_context loader (Epic 008 Task B). The first sentence is a design constraint (unlabelled); the last is an explicit instruction.",
+  "source": {
+    "kind": "chat",
+    "author": "user"
+  },
+  "text": "daftprompt-core must stay free of HTTP and GUI details so a future CLI can reuse it. Which crate should own the project_context loader, core or types? Put the shared ContextEntry type in daftprompt-types.",
+  "spans": [
+    {
+      "id": "e1",
+      "start": 85,
+      "end": 150,
+      "quote": "Which crate should own the project_context loader, core or types?",
+      "labels": [
+        {
+          "kind": "question"
+        }
+      ]
+    },
+    {
+      "id": "e2",
+      "start": 151,
+      "end": 204,
+      "quote": "Put the shared ContextEntry type in daftprompt-types.",
+      "labels": [
+        {
+          "kind": "task"
+        }
+      ]
+    }
+  ],
+  "content_type": "plain",
+  "expected_detection": "plain"
+}

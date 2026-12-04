@@ -72,8 +72,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use daftprompt_core::{
     AccessError, AgentKind, Briefer, BriefingAgent, BriefingError, BriefingService, Clarifier,
-    CommandsBriefer, DEFAULT_MAX_INPUT_BYTES, LocalPolicy, Parser, Principal, ProjectScope,
-    RootPolicy, ScopeOrigin, Store, StoreError, resolve_project,
+    CommandsBriefer, ContextLimits, DEFAULT_MAX_INPUT_BYTES, LocalPolicy, Parser, Principal,
+    ProjectScope, RootPolicy, ScopeOrigin, Store, StoreError, load_project_context,
+    resolve_project,
 };
 use http_body_util::LengthLimitError;
 use serde::Deserialize;
@@ -83,7 +84,7 @@ use serde_json::json;
 pub use daftprompt_types::{
     AddProjectPathRequest, AgentInfo, AgentTaskRequest, BriefingResult, ClarifyRequest,
     ClarifyResult, CommandsResult, CreateProjectRequest, ParseError, ParseRequest, ParseResult,
-    Project, ProjectPath, UpdateProjectRequest,
+    Project, ProjectContext, ProjectPath, UpdateProjectRequest,
 };
 
 /// Room for JSON escaping and source metadata beyond the text itself.
@@ -332,9 +333,34 @@ async fn parse(
         Err(failure) => return failure.into_response(),
     };
 
-    match state.parser.parse_in(request, scope.as_ref()).await {
+    let context = scope
+        .as_ref()
+        .and_then(|scope| project_context(&state, scope));
+    match state
+        .parser
+        .parse_in(request, scope.as_ref(), context.as_ref())
+        .await
+    {
         Ok(result) => Json(result).into_response(),
         Err(error) => error_response(error),
+    }
+}
+
+/// The stored Chronicler and Surveyor briefings of the resolved project path,
+/// for Scribe. A store error is logged and the parse proceeds without context:
+/// the briefings are an optional aid, not part of the request's contract.
+fn project_context(state: &AppState, scope: &ProjectScope) -> Option<ProjectContext> {
+    let store = state.store.as_deref()?;
+    match load_project_context(store, scope, &ContextLimits::default()) {
+        Ok(context) => Some(context),
+        Err(error) => {
+            eprintln!(
+                "daftprompt-api: warning: could not load project context for project {}; \
+                 parsing without it: {error}",
+                scope.project_id
+            );
+            None
+        }
     }
 }
 

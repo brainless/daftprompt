@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "operator-setup-commands",
+  "category": "chat",
+  "note": "Project terms: Operator proposes commands; command footer in the GUI; setup checks. The sentence asking whether @mira should own the check is a question about assignment, not an explicit assignment, so no assignee is expected. The first sentence is a constraint, left unlabelled.",
+  "source": {
+    "kind": "chat",
+    "author": "user"
+  },
+  "text": "The Operator should only suggest setup commands, never run them. Can the GUI footer show whether a command has already run, and should @mira own the check?",
+  "spans": [
+    {
+      "id": "e1",
+      "start": 65,
+      "end": 155,
+      "quote": "Can the GUI footer show whether a command has already run, and should @mira own the check?",
+      "labels": [
+        {
+          "kind": "question"
+        }
+      ]
+    }
+  ],
+  "content_type": "plain",
+  "expected_detection": "plain"
+}
