@@ -25,6 +25,9 @@ pub struct ModelInput {
     pub content_type: daftprompt_types::ContentType,
     /// Corrective feedback for a follow-up call; the extractor appends it to the prompt.
     pub feedback: Option<String>,
+    /// Stored project briefings sent as reference material, empty when none.
+    /// Rendered by [`prompt::user_message`] before the structured text.
+    pub context: daftprompt_types::ProjectContext,
 }
 
 /// Why one extraction attempt produced no usable value.
@@ -94,9 +97,10 @@ impl ExtractionModel for RigExtractor {
                 daftprompt_types::ContentType::Plain => &self.plain,
                 daftprompt_types::ContentType::Markdown => &self.markdown,
             };
+            let message = prompt::user_message(&input.segments, &input.context);
             let prompt = match &input.feedback {
-                Some(feedback) => format!("{}\n\nReviewer feedback:\n{feedback}", input.segments),
-                None => input.segments,
+                Some(feedback) => format!("{message}\n\nReviewer feedback:\n{feedback}"),
+                None => message,
             };
             match extractor.extract(prompt).await {
                 Ok(response) => Ok(response.output),

@@ -19,6 +19,7 @@
 //! hashes, timestamps, statuses, and reference resolution; the model never
 //! produces these records directly.
 
+pub mod context;
 pub mod delivery;
 pub mod error;
 pub mod extraction;
@@ -27,6 +28,7 @@ pub mod profile;
 pub mod project;
 pub mod request;
 
+pub use context::{ContextAgent, ContextEntry, ContextSource, ProjectContext};
 pub use delivery::{CacheDelivery, CacheKind, Delivered, SetupCheck, SetupState};
 pub use error::ParseError;
 pub use extraction::{

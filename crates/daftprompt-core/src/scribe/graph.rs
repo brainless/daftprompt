@@ -26,6 +26,7 @@ pub(crate) fn build(
     attempts: u32,
     consistency: super::ConsistencyOutcome,
     project_id: Option<String>,
+    context: &daftprompt_types::ProjectContext,
 ) -> Result<ParseResult, daftprompt_types::ParseError> {
     let (content_type, content_type_source) = crate::text::structure::resolve_content_type(request);
     let created_at = now();
@@ -169,7 +170,7 @@ pub(crate) fn build(
             if config.legacy_v3 {
                 "scribe-v3"
             } else {
-                prompt::prompt_version(content_type)
+                prompt::prompt_version(content_type, !context.is_empty())
             }
             .to_owned(),
         ),
@@ -182,10 +183,16 @@ pub(crate) fn build(
         project_id,
     };
 
-    let run_inputs = vec![RunInput {
+    // The briefing summary node ids are recorded unverified: no graph table
+    // exists yet to check them against.
+    let mut run_inputs = vec![RunInput {
         run_id: run_id.clone(),
         node_id: root_node_id,
     }];
+    run_inputs.extend(context.entries.iter().map(|entry| RunInput {
+        run_id: run_id.clone(),
+        node_id: entry.summary_node_id.clone(),
+    }));
     let tool_calls = vec![ToolCall {
         id: new_id("tool"),
         run_id,
@@ -208,5 +215,6 @@ pub(crate) fn build(
         run,
         run_inputs,
         tool_calls,
+        context_sources: context.entries.iter().map(Into::into).collect(),
     })
 }

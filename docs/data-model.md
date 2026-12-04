@@ -249,6 +249,10 @@ Operator command cap), and a cache-policy version. Credentials are never part
 of it. Each agent exposes it as `cache_identity()` on `Briefer` /
 `CommandsBriefer`.
 
+`Store::latest_usable_response(project_id, path_id, agent)` returns the newest usable row of one agent for a path, ignoring `request_key` and `config_key` and skipping unusable rows. `daftprompt_core::project_context::load` uses it for Chronicler and Surveyor only and returns a `ProjectContext` of `ContextEntry` values (response id, summary node id, capture time, commit hash, summary text, `truncated`) in that agent order, capped per entry and in total at UTF-8 boundaries ([Epic 008](../epics/008-project-grounded-parsing.md), Task B). It is plain in-memory data; nothing is stored.
+
+`POST /parse` passes that context to Scribe when the request resolves to a project. Scribe's run then has a `run_input` for each used briefing's summary node id besides the root node. The ids come from the stored snapshot and are recorded unverified until graph persistence exists, like Explainer's client-supplied ids. `ParseResult.context_sources` adds, per used entry, the response id, agent, summary node id, capture time, commit hash, and `truncated`, since the summary node itself is not part of the parse result. Only entries actually sent to the model (after the size caps) are recorded; the prompt version gains `+context-v1` only then.
+
 Each successful run through a registered path writes a row (custom prompts
 included; failed runs and the unregistered `DAFTPROMPT_PROJECT_ROOT` fallback
 write nothing). A write failure after a completed run is an `internal_error`

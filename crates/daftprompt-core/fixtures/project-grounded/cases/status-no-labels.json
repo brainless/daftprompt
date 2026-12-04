@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "id": "status-no-labels",
+  "category": "chat",
+  "note": "Project-heavy status report with nothing actionable: guards against context producing false labels, including invented stale or conflict claims (which are not annotation kinds) or tasks from descriptions.",
+  "source": {
+    "kind": "chat",
+    "author": "agent"
+  },
+  "text": "Chronicler summarised the last ten commits and Surveyor described the four crates. Operator found cargo test as the test command. The earlier briefing is older than the latest commit, and the GUI shows both briefing dates.",
+  "spans": [],
+  "content_type": "plain",
+  "expected_detection": "plain"
+}

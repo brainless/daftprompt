@@ -144,6 +144,16 @@ model call. Scribe has no file tools, so it never reads the folder; the
 granted id is recorded as `run.project_id` in the result. Requests never carry
 a filesystem path.
 
+When the request resolves to a project (and its path), the server loads that
+path's latest stored Chronicler and Surveyor briefings with default size limits
+(6 KiB per summary, 10 KiB in total) and passes them to Scribe as reference
+material ([Epic 008](../epics/008-project-grounded-parsing.md)). No agent runs
+during the parse, and a briefing that was never stored is simply absent. With no
+`project_id`, or no stored briefings, the model input and prompt version are
+exactly as without a project. Spans still resolve only to the submitted text.
+If loading the context fails with a storage error, the server logs a warning
+naming the project and parses without context; the request does not fail.
+
 ```sh
 curl -sS -X POST http://127.0.0.1:8080/parse \
   -H 'content-type: application/json' \
@@ -163,7 +173,8 @@ The response is a `ParseResult` as JSON. Its important fields:
 | `node_contexts` | Each span node's ranged context pointing at the payload (1-based lines/columns, exclusive end) |
 | `labels` | `question`, `answer`, `recommendation`, `recommendation_for`, `alternative_to`, and `task` records, with Rust-derived statuses and optional question/task `assignee` handles |
 | `source` | The provenance from the request, unchanged |
-| `run`, `run_inputs`, `tool_calls` | In-memory run metadata for the Scribe call |
+| `run`, `run_inputs`, `tool_calls` | In-memory run metadata for the Scribe call. With project context, `run_inputs` also lists each used briefing's summary node id after the root node, and `run.prompt_version` gains `+context-v1` |
+| `context_sources` | Omitted unless briefings were sent to the model. Per briefing, in the order sent: `{ response_id, agent` (`chronicler` or `surveyor`)`, summary_node_id, captured_at, commit_hash` (when known)`, truncated }`. The summary text is not repeated |
 
 A client renders source order from `payload.content` and `spans`: text outside
 every range is unlabelled, and each span's labels, status, assignee, and answer

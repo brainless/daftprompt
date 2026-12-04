@@ -17,7 +17,7 @@ pub mod prompt;
 pub(crate) mod support;
 mod validate;
 
-use daftprompt_types::{AgentInfo, ParseError, ParseRequest, ParseResult};
+use daftprompt_types::{AgentInfo, ParseError, ParseRequest, ParseResult, ProjectContext};
 
 pub use config::{
     DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_SEGMENTS, DEFAULT_TIMEOUT,
@@ -42,12 +42,14 @@ pub trait Parser: Send + Sync {
 
     /// Parse with the project the caller's access policy granted, if any.
     ///
-    /// The default ignores the scope. Scribe records the project id on the
-    /// run but gives the model no file access.
+    /// The default ignores the scope and context. Scribe records the project
+    /// id on the run, sends a non-empty `context` to the model as reference
+    /// material, and gives the model no file access.
     fn parse_in<'a>(
         &'a self,
         request: ParseRequest,
         _scope: Option<&ProjectScope>,
+        _context: Option<&ProjectContext>,
     ) -> BoxFuture<'a, Result<ParseResult, ParseError>> {
         self.parse(request)
     }
@@ -91,27 +93,38 @@ impl<M: ExtractionModel> Scribe<M> {
     /// retrying, so worst-case latency is one timeout. A partly valid graph is
     /// never returned.
     pub async fn parse(&self, request: ParseRequest) -> Result<ParseResult, ParseError> {
-        self.run(request, None).await
+        self.run(request, None, None).await
     }
 
     /// Parse one submission for a caller whose access policy granted `scope`.
     ///
-    /// Behaves exactly like [`Scribe::parse`]; the granted project id is
-    /// recorded on [`Run::project_id`](daftprompt_types::Run). Scribe has no
-    /// file tools, so the scope's root is never read.
+    /// The granted project id is recorded on
+    /// [`Run::project_id`](daftprompt_types::Run). Scribe has no file tools,
+    /// so the scope's root is never read.
+    ///
+    /// A non-empty `context` is sent to the model as reference material before
+    /// the submitted text and recorded as run inputs and
+    /// [`ParseResult::context_sources`]. `None` or an empty context behaves
+    /// exactly like [`Scribe::parse`]. The legacy v3 mode ignores context.
     pub async fn parse_in(
         &self,
         request: ParseRequest,
         scope: Option<&ProjectScope>,
+        context: Option<&ProjectContext>,
     ) -> Result<ParseResult, ParseError> {
-        self.run(request, scope.map(|scope| scope.project_id.clone()))
-            .await
+        self.run(
+            request,
+            scope.map(|scope| scope.project_id.clone()),
+            context,
+        )
+        .await
     }
 
     async fn run(
         &self,
         request: ParseRequest,
         project_id: Option<String>,
+        context: Option<&ProjectContext>,
     ) -> Result<ParseResult, ParseError> {
         let text = request.text.as_str();
 
@@ -144,6 +157,10 @@ impl<M: ExtractionModel> Scribe<M> {
         let log = crate::agent_log::AgentLog::new("scribe", &run_id);
         let (content_type, _) = resolve_content_type(&request);
         let tree = structure(text, content_type);
+        let context = match context {
+            Some(context) if !self.config.legacy_v3 => context.clone(),
+            _ => ProjectContext::default(),
+        };
         let input = ModelInput {
             segments: if self.config.legacy_v3 {
                 render_segments(text)
@@ -152,6 +169,7 @@ impl<M: ExtractionModel> Scribe<M> {
             },
             content_type,
             feedback: None,
+            context,
         };
         let max_attempts = self.config.effective_max_attempts();
         let mut last_invalid = "no attempt ran".to_owned();
@@ -199,6 +217,7 @@ impl<M: ExtractionModel> Scribe<M> {
                             attempt,
                             followup,
                             project_id,
+                            &input.context,
                         );
                     }
                     Err(error) => {
@@ -317,8 +336,10 @@ where
         &'a self,
         request: ParseRequest,
         scope: Option<&ProjectScope>,
+        context: Option<&ProjectContext>,
     ) -> BoxFuture<'a, Result<ParseResult, ParseError>> {
         let project_id = scope.map(|scope| scope.project_id.clone());
-        Box::pin(self.run(request, project_id))
+        let context = context.cloned();
+        Box::pin(async move { self.run(request, project_id, context.as_ref()).await })
     }
 }

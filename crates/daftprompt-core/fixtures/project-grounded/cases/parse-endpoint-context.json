@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "parse-endpoint-context",
+  "category": "chat",
+  "note": "Project terms: POST /parse in daftprompt-api; Chronicler (git history briefing); Surveyor (project overview); a briefing is a stored agent response. The first sentence states desired behaviour and is deliberately left unlabelled (not an explicit outstanding request).",
+  "source": {
+    "kind": "chat",
+    "author": "user"
+  },
+  "text": "POST /parse should load the latest Chronicler and Surveyor briefings for the selected project. What happens when a project has never been surveyed?",
+  "spans": [
+    {
+      "id": "e1",
+      "start": 95,
+      "end": 147,
+      "quote": "What happens when a project has never been surveyed?",
+      "labels": [
+        {
+          "kind": "question"
+        }
+      ]
+    }
+  ],
+  "content_type": "plain",
+  "expected_detection": "plain"
+}

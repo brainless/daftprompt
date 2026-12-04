@@ -60,9 +60,9 @@ The shared contracts accept optional `ParseRequest.content_type` and expose the 
 
 For Markdown, a section with subheadings supplies context rather than one labelable item. Validation rejects any extracted range that crosses a heading section boundary, regardless of whether the model used a block, segment range, or quote. A leaf section can still be selected with its heading and supporting paragraphs or bullets. This keeps labels on reader-visible units without imposing a length limit on legitimate leaf sections.
 
-## Clarification branch (planned)
+## Clarification branch
 
-[Epic 004](../epics/004-clarification-branch.md) plans the first branch: the user clarifies one extracted span, and a separate agent (**Explainer**) explains it from the surrounding text and, when a project root is configured, read-only project files, citing its sources. Follow-up questions stay in the branch. The branch links to its target with a non-blocking `clarification` label and never changes the record's labels or statuses. The shared contracts (`ClarifyRequest`, `ClarifyResult`, the `clarification` label kind) are defined; the agent, endpoint, and GUI panel follow in later tasks.
+[Epic 004](../epics/004-clarification-branch.md) adds the first branch: the user clarifies one extracted span, and a separate agent (**Explainer**) explains it from the surrounding text and, when a project root is configured, read-only project files, citing its sources. Follow-up questions stay in the branch. The branch links to its target with a non-blocking `clarification` label and never changes the record's labels or statuses. The shared contracts (`ClarifyRequest`, `ClarifyResult`, the `clarification` label kind), the Explainer agent, `POST /clarify`, and the GUI clarification panel are implemented. Explainer reads files of the project named by the request's `project_id` (see *Projects and storage* below). Deterministic grounding tests run without credentials; the live grounding evaluation has not yet been run.
 
 Implemented scope is stateless and targets extracted spans only. Later work: clarifying an arbitrary text selection or unlabelled text, persisting branches and verifying client-supplied node IDs, and promoting a clarification finding into the main record.
 
@@ -84,7 +84,7 @@ ledger are reused for retries. This adds no storage records or schema changes.
 
 A project is a named local folder registered in a single per-user SQLite database. The registry (add, list, open, rename, remove) is implemented and exposed over the API; it never modifies the folder. Graph persistence is a later step.
 
-Agents receive a project per call: `/parse` and `/clarify` take a `project_id`, never a filesystem path. The server resolves it through the registry and an access policy (`daftprompt_core::access`) before an agent sees any folder. Locally every registered project is allowed; the same seam is where a hosted server's per-user, team, and per-agent folder rules would plug in. `DAFTPROMPT_PROJECT_ROOT` remains the fallback when a request names no project.
+Agents receive a project per call: `/parse` and `/clarify` take a `project_id`, never a filesystem path. The server resolves it through the registry and an access policy (`daftprompt_core::access`) before an agent sees any folder. Locally every registered project is allowed; the same seam is where a hosted server's per-user, team, and per-agent folder rules would plug in. `DAFTPROMPT_PROJECT_ROOT` remains the Explainer's fallback when a request names no project. Scribe records the granted `project_id` on its run and reads the stored briefings of the selected path (see *Project-grounded parsing* below), never the project folder itself.
 
 [Epic 007](../epics/007-project-paths-and-agent-storage.md) is implemented: a project
 owns one or more explicitly registered local paths (one is the default), and
@@ -101,6 +101,12 @@ registered paths for the open project, requests the briefings for the selected o
 sends `refresh` only from its re-run controls, drops replies that no longer match the
 selection, and shows reuse unobtrusively. Registering paths is API-only. Graph
 persistence, a history browser, and worktree discovery remain later work.
+
+## Project-grounded parsing
+
+[Epic 008](../epics/008-project-grounded-parsing.md) is implemented: when `/parse` names a project, the server loads the latest stored Chronicler and Surveyor summaries for the selected path (a core helper, capped in size) and passes them to Scribe as reference material in the per-call message. No agent runs during a parse, and missing briefings are simply absent; with no project or no stored briefings the model input and prompt version are unchanged. The context helps Scribe understand project terms; spans still resolve only to the submitted text, and the context never decides answered status or conflict, supersession, or staleness. The parse records the briefings it used both as run inputs (their summary node ids) and as `context_sources` (response id, agent, capture time, commit, truncation). The GUI shows the parse's project, a non-default path, and the briefings used.
+
+The first live comparison on project fixtures showed identical labels with and without context, at about 5.6 KB more input per parse and no latency cost. The fixtures are understandable without project knowledge, so they confirm no regression rather than a gain; showing a benefit needs fixtures whose meaning depends on the project. Targeted requests to other agents and multiple Scribe instances remain later work.
 
 ## Non-goals (for now)
 

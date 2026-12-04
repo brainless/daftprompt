@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "id": "explainer-clarification-reply",
+  "category": "chat",
+  "note": "Project terms: Explainer answers clarification questions from project files; clarification branch and follow-up turns (Epic 004); spans as citations. An agent reply with two open questions in one sentence; the opening report sentence is unlabelled.",
+  "source": {
+    "kind": "chat",
+    "author": "agent"
+  },
+  "text": "Explainer answered from project files only. Two things remain open: does the follow-up branch keep its own conversation history, and which span does the Explainer cite when a term is defined in two files?",
+  "spans": [
+    {
+      "id": "e1",
+      "start": 68,
+      "end": 127,
+      "quote": "does the follow-up branch keep its own conversation history",
+      "labels": [
+        {
+          "kind": "question"
+        }
+      ]
+    },
+    {
+      "id": "e2",
+      "start": 133,
+      "end": 204,
+      "quote": "which span does the Explainer cite when a term is defined in two files?",
+      "labels": [
+        {
+          "kind": "question"
+        }
+      ]
+    }
+  ],
+  "content_type": "plain",
+  "expected_detection": "plain"
+}

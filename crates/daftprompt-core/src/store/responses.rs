@@ -605,6 +605,38 @@ impl Store {
         };
         raws.into_iter().map(into_outcome).collect()
     }
+
+    /// The newest *usable* response of `agent` for one project path,
+    /// whatever its `request_key` and `config_key` (Epic 008).
+    ///
+    /// Rows are read newest first by `(created_at, id)`. An unusable row (an
+    /// unsupported version, malformed JSON, ...) is skipped in favour of the
+    /// next older usable one, so a single corrupt snapshot does not hide an
+    /// earlier good briefing; `None` only when no usable row exists. Rows stay
+    /// in place. Decoding stops at the first usable row.
+    pub fn latest_usable_response(
+        &self,
+        project_id: &str,
+        project_path_id: &str,
+        agent: StoredAgent,
+    ) -> Result<Option<StoredResponse>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(&format!(
+            "SELECT {RESPONSE_COLUMNS} FROM project_agent_response
+             WHERE project_id = ?1 AND project_path_id = ?2 AND agent = ?3
+             ORDER BY created_at DESC, id DESC"
+        ))?;
+        let rows = statement.query_map(
+            params![project_id, project_path_id, agent.as_str()],
+            raw_row,
+        )?;
+        for raw in rows {
+            if let ResponseOutcome::Usable(stored) = into_outcome(raw?)? {
+                return Ok(Some(*stored));
+            }
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

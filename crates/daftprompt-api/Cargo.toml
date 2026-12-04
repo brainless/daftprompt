@@ -23,6 +23,7 @@ rig.workspace = true
 tower.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+rusqlite.workspace = true
 
 [lints.cargo]
 # Wired in now so the dependency direction is fixed; the parse route uses the

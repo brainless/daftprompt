@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "id": "scribe-take-project-id",
+  "category": "chat",
+  "note": "Project terms: Scribe is the parsing agent; the other agents (Explainer, Chronicler, Surveyor, Operator) take a project id; Scribe::parse_in; ProjectScope. An imperative change request is a task; the follow-up is an open question.",
+  "source": {
+    "kind": "chat",
+    "author": "user"
+  },
+  "text": "Change Scribe to take project ID as argument like the other agents. Should parse_in still receive the ProjectScope, or only the id?",
+  "spans": [
+    {
+      "id": "e1",
+      "start": 0,
+      "end": 67,
+      "quote": "Change Scribe to take project ID as argument like the other agents.",
+      "labels": [
+        {
+          "kind": "task"
+        }
+      ]
+    },
+    {
+      "id": "e2",
+      "start": 68,
+      "end": 131,
+      "quote": "Should parse_in still receive the ProjectScope, or only the id?",
+      "labels": [
+        {
+          "kind": "question"
+        }
+      ]
+    }
+  ],
+  "content_type": "plain",
+  "expected_detection": "plain"
+}

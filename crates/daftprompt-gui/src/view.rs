@@ -28,6 +28,9 @@ pub enum Phase {
 #[derive(Debug, Default)]
 pub struct ParseView {
     phase: Phase,
+    /// The project and path the in-flight or shown parse was submitted with,
+    /// captured at submit time so later selection changes cannot alter it.
+    scope: Option<ParseScope>,
     result: Option<ParseResult>,
     error: Option<ApiError>,
     next_submission: u64,
@@ -43,6 +46,11 @@ impl ParseView {
         self.result.as_ref()
     }
 
+    /// The project the shown parse was submitted with, if any.
+    pub fn scope(&self) -> Option<&ParseScope> {
+        self.scope.as_ref()
+    }
+
     pub fn error(&self) -> Option<&ApiError> {
         self.error.as_ref()
     }
@@ -53,10 +61,18 @@ impl ParseView {
 
     /// Start one submission and return its id, or `None` while another is in
     /// flight. Overlapping submissions are deliberately refused.
+    #[cfg(test)]
     pub fn begin(&mut self) -> Option<u64> {
+        self.begin_in(None)
+    }
+
+    /// Like [`begin`](Self::begin), recording the project and path the
+    /// request is submitted with.
+    pub fn begin_in(&mut self, scope: Option<ParseScope>) -> Option<u64> {
         if self.is_loading() {
             return None;
         }
+        self.scope = scope;
         self.next_submission = self.next_submission.wrapping_add(1);
         let submission = self.next_submission;
         self.phase = Phase::Loading;
@@ -332,8 +348,28 @@ pub fn truncate_for_display(text: &str, max_chars: usize) -> String {
     shortened
 }
 
+/// The project a parse was submitted with, resolved to display names when it
+/// was submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseScope {
+    pub project_name: String,
+    /// The folder of the path used, only when it is not the project's default.
+    pub path: Option<String>,
+}
+
+impl ParseScope {
+    /// The summary parts naming the project, and the path when not default.
+    pub fn summary_parts(&self) -> Vec<String> {
+        let mut parts = vec![format!("project {}", self.project_name)];
+        if let Some(path) = &self.path {
+            parts.push(format!("path {path}"));
+        }
+        parts
+    }
+}
+
 /// A compact run/provenance line for the main pane header.
-pub fn result_summary(result: &ParseResult) -> String {
+pub fn result_summary(result: &ParseResult, scope: Option<&ParseScope>) -> String {
     let provider = result.run.provider.as_deref().unwrap_or("?");
     let model = result.run.model.as_deref().unwrap_or("?");
     let attempts = result.run.attempts;
@@ -369,6 +405,25 @@ pub fn result_summary(result: &ParseResult) -> String {
             description.push(')');
         }
         parts.push(description);
+    }
+    if let Some(scope) = scope {
+        parts.extend(scope.summary_parts());
+    }
+    if !result.context_sources.is_empty() {
+        let used: Vec<String> = result
+            .context_sources
+            .iter()
+            .map(|source| {
+                let agent = match source.agent {
+                    daftprompt_types::ContextAgent::Chronicler => "Chronicler",
+                    daftprompt_types::ContextAgent::Surveyor => "Surveyor",
+                };
+                // The RFC 3339 date part, "YYYY-MM-DD".
+                let date = source.captured_at.get(..10).unwrap_or(&source.captured_at);
+                format!("{agent} ({date})")
+            })
+            .collect();
+        parts.push(format!("context: {}", used.join(", ")));
     }
     parts.join(" · ")
 }
@@ -524,6 +579,7 @@ mod tests {
                 output_hash: None,
                 created_at: "now".to_owned(),
             }],
+            context_sources: Vec::new(),
         }
     }
 
@@ -841,9 +897,74 @@ mod tests {
             author: Some("ada".to_owned()),
         });
         assert_eq!(
-            result_summary(&result),
+            result_summary(&result, None),
             "scribe · Plain text · detected · openai/gpt-4o-mini · 2 span(s), 2 label(s) · 1 attempt(s) · chat (thread-1)"
         );
+    }
+
+    #[test]
+    fn summary_names_the_project_and_only_a_non_default_path() {
+        let result = sample_result();
+        let plain = result_summary(&result, None);
+        let default_path = ParseScope {
+            project_name: "daftprompt".to_owned(),
+            path: None,
+        };
+        assert_eq!(
+            result_summary(&result, Some(&default_path)),
+            format!("{plain} · project daftprompt")
+        );
+        let other_path = ParseScope {
+            path: Some("/work/daftprompt-wt".to_owned()),
+            ..default_path
+        };
+        assert_eq!(
+            result_summary(&result, Some(&other_path)),
+            format!("{plain} · project daftprompt · path /work/daftprompt-wt")
+        );
+    }
+
+    #[test]
+    fn summary_lists_the_briefings_used_with_their_dates() {
+        let mut result = sample_result();
+        let plain = result_summary(&result, None);
+        let source = |agent, at: &str| daftprompt_types::ContextSource {
+            response_id: "resp".to_owned(),
+            agent,
+            summary_node_id: "node".to_owned(),
+            captured_at: at.to_owned(),
+            commit_hash: None,
+            truncated: false,
+        };
+        result.context_sources = vec![
+            source(
+                daftprompt_types::ContextAgent::Chronicler,
+                "2026-11-30T10:00:00Z",
+            ),
+            source(
+                daftprompt_types::ContextAgent::Surveyor,
+                "2026-12-01T08:30:00Z",
+            ),
+        ];
+        assert_eq!(
+            result_summary(&result, None),
+            format!("{plain} · context: Chronicler (2026-11-30), Surveyor (2026-12-01)")
+        );
+    }
+
+    #[test]
+    fn the_scope_is_recorded_at_submit_and_cleared_by_the_next_submission() {
+        let scope = ParseScope {
+            project_name: "daftprompt".to_owned(),
+            path: None,
+        };
+        let mut view = ParseView::default();
+        let first = view.begin_in(Some(scope.clone())).unwrap();
+        assert_eq!(view.scope(), Some(&scope));
+        view.finish(first, Err(ApiError::local("x")));
+        assert_eq!(view.scope(), Some(&scope));
+        view.begin().unwrap();
+        assert_eq!(view.scope(), None);
     }
 }
 
@@ -859,9 +980,9 @@ mod content_type_tests {
             "run":{"id":"r","agent":"scribe","provider":null,"model":null,"prompt_version":null,"started_at":"now","ended_at":null,"status":"done","attempts":1},
             "run_inputs":[],"tool_calls":[]
         })).unwrap();
-        assert!(result_summary(&result).contains("Markdown · detected"));
+        assert!(result_summary(&result, None).contains("Markdown · detected"));
         result.content_type = daftprompt_types::ContentType::Plain;
         result.content_type_source = daftprompt_types::ContentTypeSource::Declared;
-        assert!(result_summary(&result).contains("Plain text · declared"));
+        assert!(result_summary(&result, None).contains("Plain text · declared"));
     }
 }

@@ -1366,7 +1366,7 @@ fn draw_parse_tab(state: &mut GuiState, theme: &AkarTheme, show_body: bool) {
             let summary = state
                 .parse_view
                 .result()
-                .map(result_summary)
+                .map(|result| result_summary(result, state.parse_view.scope()))
                 .unwrap_or_else(|| "No result".to_owned());
             ("Source blocks", summary, None)
         }
@@ -2031,7 +2031,9 @@ fn submit(state: &mut GuiState) {
         return;
     }
 
-    let Some(submission) = state.parse_view.begin() else {
+    let stamp = state.projects.stamp();
+    let scope = stamp.as_ref().map(|stamp| state.projects.describe(stamp));
+    let Some(submission) = state.parse_view.begin_in(scope) else {
         return;
     };
     state.blocks.clear();
@@ -2040,7 +2042,6 @@ fn submit(state: &mut GuiState) {
     state.scroll_y = 0.0;
     reset_branches(state);
 
-    let stamp = state.projects.stamp();
     let request = build_parse_request(
         &state.text,
         stamp.as_ref().map(|s| s.project_id.as_str()),

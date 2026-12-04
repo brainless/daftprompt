@@ -279,6 +279,10 @@ pub struct ParseResult {
     pub run: Run,
     pub run_inputs: Vec<RunInput>,
     pub tool_calls: Vec<ToolCall>,
+    /// Stored briefings sent to the model as reference material (Epic 008),
+    /// in the order sent. Empty, and omitted from JSON, when none were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_sources: Vec<crate::ContextSource>,
 }
 
 /// Whether an explanation was grounded in project files.

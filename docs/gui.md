@@ -200,6 +200,13 @@ API's SQLite database. Registering extra paths stays API-only
   current selection; otherwise it is dropped: a parse goes back to idle, a clarify
   branch frees its pending question, and a briefing slot is never filled. A
   follow-up in an existing branch uses the selection current when it is asked.
+- **Parse summary.** The parse result header names the project the parse was
+  submitted with (`· project <name>`), adds `· path <root>` when that was not the
+  project's default path, and lists the briefings Scribe received from
+  `context_sources` (`· context: Chronicler (2026-11-30), Surveyor (2026-12-01)`).
+  The project and path are resolved when the parse is submitted, so changing the
+  selection while it runs does not relabel the result. A parse without a project
+  shows none of these.
 - **Errors.** Project action failures (`not_found`, `forbidden`,
   `project_unavailable`, `invalid_request`, or a network error) appear in red in
   the hint's place at the top of the sidebar and clear on the next project action;
