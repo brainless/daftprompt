@@ -166,14 +166,11 @@ pub(crate) fn build(
         agent: "scribe".to_owned(),
         provider: config.provider.clone(),
         model: config.model.clone(),
-        prompt_version: Some(
-            if config.legacy_v3 {
-                "scribe-v3"
-            } else {
-                prompt::prompt_version(content_type, !context.is_empty())
-            }
-            .to_owned(),
-        ),
+        prompt_version: Some(if config.legacy_v3 {
+            "scribe-v3".to_owned()
+        } else {
+            prompt::prompt_version(content_type, config.prompt_variant, !context.is_empty())
+        }),
         started_at,
         ended_at: Some(now()),
         status: RunStatus::Done,

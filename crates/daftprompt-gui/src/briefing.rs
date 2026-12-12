@@ -55,6 +55,48 @@ impl<T> Slot<T> {
     }
 }
 
+/// The largest question the API accepts (Chronicler's `max_prompt_bytes`).
+pub const QUESTION_MAX_BYTES: usize = 2048;
+
+/// A question asked of Chronicler and its answer. Kept apart from
+/// [`Briefing::history`]: an answer never replaces the default briefing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionState {
+    /// The question as typed, untrimmed.
+    pub text: String,
+    pub slot: Slot<BriefingResult>,
+}
+
+/// One question to send, stamped so its reply can be matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionRequest {
+    pub project_id: String,
+    pub path_id: Option<String>,
+    pub generation: u64,
+    pub seq: u64,
+    pub prompt: String,
+}
+
+/// What a worker thread reports back for a question.
+pub struct QuestionMessage {
+    pub request: QuestionRequest,
+    pub outcome: Result<Delivered<BriefingResult>, ApiError>,
+}
+
+/// Local validation of a question before it is sent.
+pub fn validate_question(text: &str) -> Result<(), ApiError> {
+    if text.trim().is_empty() {
+        return Err(ApiError::local("Type a question first."));
+    }
+    if text.len() > QUESTION_MAX_BYTES {
+        return Err(ApiError::local(format!(
+            "The question is {} bytes; the limit is {QUESTION_MAX_BYTES}.",
+            text.len()
+        )));
+    }
+    Ok(())
+}
+
 /// The briefing of the current project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Briefing {
@@ -66,6 +108,10 @@ pub struct Briefing {
     pub history: Slot<BriefingResult>,
     pub overview: Slot<BriefingResult>,
     pub commands: Slot<CommandsResult>,
+    /// The latest question and its answer; cleared with the briefing.
+    pub question: Option<QuestionState>,
+    /// The latest question number; older replies are ignored.
+    question_seq: u64,
     /// The latest request number per section; older replies are ignored.
     seqs: [u64; 3],
     /// How each ready section reached the GUI; `None` while loading or when
@@ -106,11 +152,12 @@ pub struct BriefingMessage {
     pub outcome: Result<Reply, ApiError>,
 }
 
-/// The main column's two tabs.
+/// The main column's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Project,
     Parse,
+    History,
 }
 
 /// What the details area shows.
@@ -188,7 +235,10 @@ impl BriefingState {
     /// Whether any request is still in flight (the loop then polls).
     pub fn is_loading(&self) -> bool {
         self.briefing.as_ref().is_some_and(|b| {
-            b.history.is_loading() || b.overview.is_loading() || b.commands.is_loading()
+            b.history.is_loading()
+                || b.overview.is_loading()
+                || b.commands.is_loading()
+                || b.question.as_ref().is_some_and(|q| q.slot.is_loading())
         })
     }
 
@@ -203,6 +253,8 @@ impl BriefingState {
             history: Slot::Loading,
             overview: Slot::Loading,
             commands: Slot::Loading,
+            question: None,
+            question_seq: 0,
             seqs: [1; 3],
             caches: [None, None, None],
         });
@@ -278,6 +330,80 @@ impl BriefingState {
             seq: briefing.seqs[section.index()],
             refresh: true,
         })
+    }
+
+    /// Whether a question is in flight (Ask is then disabled).
+    pub fn question_loading(&self) -> bool {
+        self.briefing
+            .as_ref()
+            .and_then(|b| b.question.as_ref())
+            .is_some_and(|q| q.slot.is_loading())
+    }
+
+    /// The user asked `text`. Validates locally: a blank question does
+    /// nothing, an oversized one shows its message in place. Otherwise the
+    /// question slot goes to `Loading` (the default briefing is untouched)
+    /// and the request to send is returned. `None` without a briefing or
+    /// while another question is in flight.
+    pub fn ask(&mut self, text: &str) -> Option<QuestionRequest> {
+        let briefing = self.briefing.as_mut()?;
+        if briefing
+            .question
+            .as_ref()
+            .is_some_and(|q| q.slot.is_loading())
+        {
+            return None;
+        }
+        if text.trim().is_empty() {
+            return None;
+        }
+        if let Err(error) = validate_question(text) {
+            briefing.question = Some(QuestionState {
+                text: text.to_owned(),
+                slot: Slot::Failed(error),
+            });
+            self.revision += 1;
+            return None;
+        }
+        briefing.question_seq += 1;
+        briefing.question = Some(QuestionState {
+            text: text.to_owned(),
+            slot: Slot::Loading,
+        });
+        self.revision += 1;
+        Some(QuestionRequest {
+            project_id: briefing.project_id.clone(),
+            path_id: briefing.path_id.clone(),
+            generation: briefing.generation,
+            seq: briefing.question_seq,
+            prompt: text.to_owned(),
+        })
+    }
+
+    /// Apply a question reply. Returns whether it was current; a reply for
+    /// another project, path or generation, or for an older question, is
+    /// dropped. Only the question slot changes.
+    pub fn apply_question(&mut self, message: QuestionMessage) -> bool {
+        let QuestionMessage { request, outcome } = message;
+        let Some(briefing) = self.briefing.as_mut() else {
+            return false;
+        };
+        if briefing.project_id != request.project_id
+            || briefing.path_id != request.path_id
+            || briefing.generation != request.generation
+            || briefing.question_seq != request.seq
+        {
+            return false;
+        }
+        let Some(question) = briefing.question.as_mut() else {
+            return false;
+        };
+        question.slot = match outcome {
+            Ok(delivered) => Slot::Ready(delivered.result),
+            Err(error) => Slot::Failed(error),
+        };
+        self.revision += 1;
+        true
     }
 
     /// Apply a reply. Returns whether it was current; a reply for another
@@ -511,6 +637,11 @@ pub(crate) mod tests {
         assert_eq!(state.tab(), Tab::Parse);
         state.set_tab(Tab::Project);
         assert_eq!(state.tab(), Tab::Project);
+        state.set_tab(Tab::History);
+        assert_eq!(state.tab(), Tab::History);
+        // A new project lands on Project again.
+        state.open(&stamp("p2"));
+        assert_eq!(state.tab(), Tab::Project);
     }
 
     #[test]
@@ -610,5 +741,112 @@ pub(crate) mod tests {
         assert!(b.cache(Section::Overview).is_none());
         state.rerun(Section::History);
         assert!(state.briefing().unwrap().cache(Section::History).is_none());
+    }
+    fn answer(project: &str, text: &str) -> Delivered<BriefingResult> {
+        let mut result = briefing_result(project, text);
+        result.task = AgentTask::Prompt;
+        delivered(result)
+    }
+
+    fn question_reply(request: &QuestionRequest, text: &str) -> QuestionMessage {
+        QuestionMessage {
+            request: request.clone(),
+            outcome: Ok(answer(&request.project_id, text)),
+        }
+    }
+
+    fn opened_with_history() -> (BriefingState, Vec<Request>) {
+        let mut state = BriefingState::default();
+        let requests = state.open(&stamp("p1"));
+        state.apply(reply(&requests[0], summary("p1")));
+        (state, requests)
+    }
+
+    #[test]
+    fn asking_sends_the_question_untrimmed_and_leaves_history_alone() {
+        let (mut state, _) = opened_with_history();
+        let before = state.briefing().unwrap().history.clone();
+        let request = state
+            .ask("  Did we work on Epic 005?\n")
+            .expect("a request");
+        assert_eq!(request.prompt, "  Did we work on Epic 005?\n");
+        assert_eq!(request.project_id, "p1");
+        assert!(state.question_loading() && state.is_loading());
+        assert_eq!(state.briefing().unwrap().history, before);
+        assert!(state.apply_question(question_reply(&request, "Yes [1]")));
+        let b = state.briefing().unwrap();
+        let Some(QuestionState {
+            slot: Slot::Ready(result),
+            ..
+        }) = &b.question
+        else {
+            panic!("an answer");
+        };
+        assert_eq!(result.summary_payload.content, "Yes [1]");
+        assert_eq!(b.history, before, "the default briefing is untouched");
+        assert!(b.cache(Section::History).is_none());
+    }
+
+    #[test]
+    fn question_errors_stay_in_the_question_slot() {
+        let (mut state, _) = opened_with_history();
+        let before = state.briefing().unwrap().history.clone();
+        let request = state.ask("q").unwrap();
+        state.apply_question(QuestionMessage {
+            request,
+            outcome: Err(ApiError::new("timeout", "slow")),
+        });
+        let b = state.briefing().unwrap();
+        assert!(matches!(b.question.as_ref().unwrap().slot, Slot::Failed(_)));
+        assert_eq!(b.history, before);
+    }
+
+    #[test]
+    fn blank_questions_do_nothing_and_oversized_ones_fail_locally() {
+        let (mut state, _) = opened_with_history();
+        assert!(state.ask("").is_none());
+        assert!(state.ask(" \n\t ").is_none());
+        assert!(state.briefing().unwrap().question.is_none());
+        assert!(validate_question("ok").is_ok());
+        assert!(validate_question(&"x".repeat(QUESTION_MAX_BYTES)).is_ok());
+        assert!(validate_question(&"é".repeat(QUESTION_MAX_BYTES / 2 + 1)).is_err());
+        let revision = state.revision();
+        assert!(state.ask(&"x".repeat(QUESTION_MAX_BYTES + 1)).is_none());
+        assert!(state.revision() > revision);
+        let question = state.briefing().unwrap().question.as_ref().unwrap();
+        assert!(matches!(&question.slot, Slot::Failed(e) if e.kind == "invalid_request"));
+        assert!(!state.question_loading());
+    }
+
+    #[test]
+    fn a_second_question_waits_and_an_older_reply_is_dropped() {
+        let (mut state, _) = opened_with_history();
+        let first = state.ask("one").unwrap();
+        assert!(state.ask("two").is_none(), "one in flight at a time");
+        state.apply_question(question_reply(&first, "first"));
+        let second = state.ask("two").unwrap();
+        assert_eq!(second.seq, first.seq + 1);
+        assert!(!state.apply_question(question_reply(&first, "stale")));
+        assert!(state.question_loading());
+        assert!(state.apply_question(question_reply(&second, "second")));
+    }
+
+    #[test]
+    fn replies_for_another_selection_are_dropped_and_selection_clears_the_question() {
+        let (mut state, _) = opened_with_history();
+        let request = state.ask("q").unwrap();
+        // Another path of the same project, then another project.
+        state.open(&path_stamp("p1", "w2"));
+        assert!(state.briefing().unwrap().question.is_none());
+        assert!(!state.apply_question(question_reply(&request, "late")));
+        assert!(state.briefing().unwrap().question.is_none());
+        state.open(&stamp("p2"));
+        assert!(!state.apply_question(question_reply(&request, "late")));
+        // Reopening the same selection is a new generation too.
+        let again = state.ask("q").unwrap();
+        state.open(&stamp("p2"));
+        assert!(!state.apply_question(question_reply(&again, "late")));
+        state.clear();
+        assert!(!state.apply_question(question_reply(&again, "late")));
     }
 }

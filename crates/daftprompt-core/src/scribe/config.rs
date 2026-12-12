@@ -41,6 +41,9 @@ pub struct ScribeConfig {
     /// Allow one extra model call when sibling blocks of one kind are partly
     /// labelled. Outside the attempt budget; default on.
     pub consistency_followup: bool,
+    /// Process-wide Scribe prompt variant; `None` is the original prompt.
+    /// Ignored by `legacy_v3`.
+    pub prompt_variant: Option<&'static super::prompt::PromptVariant>,
 }
 
 impl Default for ScribeConfig {
@@ -54,6 +57,7 @@ impl Default for ScribeConfig {
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             timeout: DEFAULT_TIMEOUT,
             consistency_followup: true,
+            prompt_variant: None,
         }
     }
 }
@@ -99,6 +103,19 @@ impl ScribeConfig {
     pub fn with_consistency_followup(mut self, enabled: bool) -> Self {
         self.consistency_followup = enabled;
         self
+    }
+
+    /// Use the prompt variant `id` (see [`super::prompt::variants`]).
+    pub fn with_prompt_variant(mut self, id: &str) -> Result<Self, super::prompt::UnknownVariant> {
+        self.prompt_variant = Some(super::prompt::variant(id)?);
+        Ok(self)
+    }
+
+    /// Use the variant named by `DAFTPROMPT_SCRIBE_PROMPT_VARIANT`. Unset or
+    /// empty keeps the original prompt; an unknown id is an error.
+    pub fn with_prompt_variant_from_env(mut self) -> Result<Self, super::prompt::UnknownVariant> {
+        self.prompt_variant = super::prompt::variant_from_env()?;
+        Ok(self)
     }
 
     /// The attempt budget actually used; always at least one attempt.

@@ -21,12 +21,14 @@ thiserror.workspace = true
 rusqlite.workspace = true
 directories.workspace = true
 pulldown-cmark.workspace = true
+# Git history backend (`git_tools::GixHistory`); see docs/development.md.
+gix.workspace = true
 # Original v3 evaluation schema; normal core builds use the shared types.
 schemars = { workspace = true, optional = true }
 # Only the live evaluation binary loads `.env`; see the `live-eval` feature.
 dotenvy = { workspace = true, optional = true }
-# The timer is used for per-attempt timeouts, and `spawn_blocking` keeps the git
-# subprocess calls off the async workers. The library stays runtime-agnostic
+# The timer is used for per-attempt timeouts, and `spawn_blocking` keeps the
+# blocking gix history reads off the async workers. The library stays runtime-agnostic
 # otherwise.
 tokio = { workspace = true, features = ["time", "rt"] }
 
@@ -45,6 +47,11 @@ required-features = ["live-eval"]
 [[bin]]
 name = "evaluate-explainer"
 path = "src/bin/evaluate_explainer.rs"
+required-features = ["live-eval"]
+
+[[bin]]
+name = "evaluate-chronicler"
+path = "src/bin/evaluate_chronicler.rs"
 required-features = ["live-eval"]
 
 [features]

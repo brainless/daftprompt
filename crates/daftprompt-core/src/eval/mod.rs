@@ -11,6 +11,7 @@
 //! parser as the future API and GUI. Ordinary builds and tests need no
 //! credentials.
 
+mod chronicler;
 mod clarify;
 mod fixtures;
 mod grounded;
@@ -18,6 +19,14 @@ mod prediction;
 mod report;
 mod scoring;
 
+pub use chronicler::{
+    Aggregate as ChroniclerAggregate, CaseRun as ChroniclerCaseRun,
+    CaseScore as ChroniclerCaseScore, ChroniclerReport, CommitSpec, FixtureRepository,
+    NO_EVIDENCE_PHRASES, Observed as ChroniclerObserved, Question as ChroniclerQuestion,
+    ResolvedQuestion, RunStatus as ChroniclerRunStatus, build_repository, commit_specs,
+    metadata as chronicler_metadata, questions as chronicler_questions,
+    resolve as resolve_questions, says_no_evidence, score as score_chronicler, subjects_by_hash,
+};
 pub use clarify::{
     CLARIFY_FORMAT_VERSION, CaseScore, CaseTarget, CaseTurn, ClarifyAggregate, ClarifyCategory,
     ClarifyFixture, ClarifyFixtureError, ClarifyReport, ClarifyRun, ClarifyStatus, Coverage,

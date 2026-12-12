@@ -71,7 +71,7 @@ impl Stub {
 struct Handle(Arc<Stub>);
 
 impl ChroniclerModel for Handle {
-    fn summarize(
+    fn summarize_recent(
         &self,
         prompt: String,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<String, ModelError>> {
@@ -79,7 +79,7 @@ impl ChroniclerModel for Handle {
         Box::pin(async { Ok("Recent work summary.".to_owned()) })
     }
 
-    fn brief(
+    fn answer_with_tools(
         &self,
         input: ChroniclerInput,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
@@ -128,8 +128,22 @@ fn log_all() -> Calls {
     vec![(GIT_LOG, json!({}))]
 }
 
-async fn run(stub: &Arc<Stub>, request: AgentTaskRequest) -> Result<BriefingResult, ParseError> {
-    chronicler(stub).brief_with_tools(request, &scope()).await
+fn question(text: &str) -> AgentTaskRequest {
+    AgentTaskRequest {
+        prompt: Some(text.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// The tool path with a question; `request` without a prompt gets a default one.
+async fn run(
+    stub: &Arc<Stub>,
+    mut request: AgentTaskRequest,
+) -> Result<BriefingResult, ParseError> {
+    if request.prompt_text().is_none() {
+        request.prompt = Some("What changed?".to_owned());
+    }
+    chronicler(stub).answer(request, &scope()).await
 }
 
 #[tokio::test]
@@ -144,39 +158,40 @@ async fn valid_commit_citations_resolve_to_full_hashes() {
     let result = run(&stub, AgentTaskRequest::default()).await.unwrap();
 
     assert_eq!(result.project_id, "project-1");
-    assert_eq!(result.task, AgentTask::Default);
-    assert_eq!(result.prompt_payload, None);
+    assert_eq!(result.task, AgentTask::Prompt);
+    assert_eq!(
+        result.prompt_payload.as_ref().unwrap().content,
+        "What changed?"
+    );
     assert_eq!(
         result.summary_payload.content,
         "The importer landed [1] with tests [2]."
     );
     assert!(result.notices.is_empty());
 
-    // One root summary node; contexts: the summary text, then each citation.
-    assert_eq!(result.nodes.len(), 1);
-    let node = &result.nodes[0];
+    // Prompt node, then the answer node; contexts: prompt, answer text, citations.
+    assert_eq!(result.nodes.len(), 2);
+    let node = &result.nodes[1];
     assert_eq!(node.id, result.summary_node_id);
-    assert_eq!(node.parent_id, None);
+    assert_eq!(node.parent_id.as_deref(), Some(result.nodes[0].id.as_str()));
     assert_eq!(node.author, "agent");
     assert_eq!(node.run_id.as_deref(), Some(result.run.id.as_str()));
-    assert_eq!(result.node_contexts.len(), 3);
-    assert_eq!(result.node_contexts[0].seq, 0);
+    assert_eq!(result.node_contexts.len(), 4);
     assert_eq!(
-        result.node_contexts[0].target,
+        result.node_contexts[1].target,
         ContextTarget::Payload {
             payload_hash: result.summary_payload.hash.clone()
         }
     );
     assert_eq!(
-        result.node_contexts[1].target,
+        result.node_contexts[2].target,
         ContextTarget::Commit {
             hash: hash("a1b2c3d4")
         }
     );
-    assert_eq!(result.node_contexts[1].seq, 1);
-    assert_eq!(result.node_contexts[1].range, None);
+    assert_eq!(result.node_contexts[2].range, None);
     assert_eq!(
-        result.node_contexts[2].target,
+        result.node_contexts[3].target,
         ContextTarget::Commit {
             hash: hash("a1b2c3d9")
         }
@@ -184,7 +199,7 @@ async fn valid_commit_citations_resolve_to_full_hashes() {
 
     assert_eq!(result.citations.len(), 2);
     assert_eq!(result.citations[0].index, 1);
-    assert_eq!(result.citations[0].context_id, result.node_contexts[1].id);
+    assert_eq!(result.citations[0].context_id, result.node_contexts[2].id);
     assert_eq!(
         result.citations[0].location,
         CitationLocation::Commit {
@@ -197,10 +212,13 @@ async fn valid_commit_citations_resolve_to_full_hashes() {
     assert_eq!(result.run.agent, "chronicler");
     assert_eq!(result.run.status, RunStatus::Done);
     assert_eq!(result.run.attempts, 1);
-    assert_eq!(result.run.prompt_version.as_deref(), Some("chronicler-v1"));
+    assert_eq!(
+        result.run.prompt_version.as_deref(),
+        Some("chronicler-query-v1")
+    );
     assert_eq!(result.run.project_id.as_deref(), Some("project-1"));
     assert_eq!(result.run.provider.as_deref(), Some("neuralwatt"));
-    assert!(result.run_inputs.is_empty(), "no prompt node, no run input");
+    assert_eq!(result.run_inputs.len(), 1, "the question is the run input");
     let tools: Vec<&str> = result.tool_calls.iter().map(|c| c.tool.as_str()).collect();
     assert_eq!(tools, ["git_log", "submit"]);
     let output = result.tool_calls[0].output_hash.as_ref().unwrap();
@@ -211,7 +229,9 @@ async fn valid_commit_citations_resolve_to_full_hashes() {
         .expect("tool output payload");
     assert!(payload.content.contains(&hash("f00dfeed")));
     assert_eq!(stub.attempts(), 1);
-    assert!(stub.prompts.lock().unwrap()[0].contains("Summarize recent work"));
+    assert!(
+        stub.prompts.lock().unwrap()[0].contains("<user_prompt>\nWhat changed?\n</user_prompt>")
+    );
 }
 
 #[tokio::test]
@@ -410,24 +430,30 @@ async fn a_custom_prompt_replaces_the_task_and_creates_the_prompt_node() {
 }
 
 #[tokio::test]
-async fn a_blank_prompt_is_the_default_task_and_the_author_defaults_to_unknown() {
+async fn the_author_defaults_to_unknown_on_the_prompt_node() {
     let stub = Stub::always(log_all(), summary("Fine.", vec![]));
-    let blank = AgentTaskRequest {
-        prompt: Some("   ".to_owned()),
-        author: Some("ada".to_owned()),
-        ..Default::default()
-    };
-    let result = run(&stub, blank).await.unwrap();
-    assert_eq!(result.task, AgentTask::Default);
-    assert_eq!(result.nodes.len(), 1);
-
-    let anonymous = AgentTaskRequest {
-        prompt: Some("anything?".to_owned()),
-        author: None,
-        ..Default::default()
-    };
-    let result = run(&stub, anonymous).await.unwrap();
+    let result = run(&stub, question("anything?")).await.unwrap();
     assert_eq!(result.nodes[0].author, "unknown");
+}
+
+#[tokio::test]
+async fn answer_refuses_a_request_without_a_question() {
+    let stub = Stub::always(log_all(), summary("Fine.", vec![]));
+    for prompt in [None, Some("  \n ".to_owned())] {
+        let request = AgentTaskRequest {
+            prompt,
+            ..Default::default()
+        };
+        let error = chronicler(&stub)
+            .answer(request, &scope())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ParseError::InvalidRequest { .. }),
+            "{error:?}"
+        );
+    }
+    assert_eq!(stub.attempts(), 0);
 }
 
 #[tokio::test]
@@ -464,7 +490,7 @@ async fn a_folder_that_is_not_a_repository_is_a_briefing_with_a_notice() {
     );
     let chronicler = chronicler_over(&stub, Arc::new(InMemoryGit::not_a_repository()));
     let result = chronicler
-        .brief_with_tools(AgentTaskRequest::default(), &scope())
+        .answer(question("Is this a repository?"), &scope())
         .await
         .unwrap();
     assert_eq!(result.notices.len(), 1);
@@ -474,13 +500,6 @@ async fn a_folder_that_is_not_a_repository_is_a_briefing_with_a_notice() {
     );
     assert!(result.citations.is_empty());
     assert!(result.tool_calls[0].output_hash.is_some());
-
-    let chronicler = chronicler_over(&stub, Arc::new(InMemoryGit::unavailable()));
-    let result = chronicler
-        .brief_with_tools(AgentTaskRequest::default(), &scope())
-        .await
-        .unwrap();
-    assert_eq!(result.notices[0].kind, BriefingNoticeKind::GitUnavailable);
 }
 
 #[tokio::test]
@@ -500,7 +519,10 @@ async fn the_briefer_trait_reports_its_configuration() {
     let briefer: Arc<dyn Briefer> = Arc::new(chronicler(&stub));
     let info = briefer.info();
     assert_eq!(info.kind, "chronicler");
-    assert_eq!(info.prompt_version, "chronicler-summary-v1");
+    assert_eq!(
+        info.prompt_version,
+        "chronicler-summary-v1,chronicler-query-v1"
+    );
     assert_eq!(info.model.as_deref(), Some("glm-5.3-flash"));
     let result = briefer
         .brief(AgentTaskRequest::default(), &scope())
@@ -516,19 +538,12 @@ async fn plain_summary_preloads_configured_history_without_submission_or_citatio
     config.commit_count = 1;
     let agent = Chronicler::new(config, Handle(stub.clone())).with_history(|_| history());
     let result = agent
-        .brief(
-            AgentTaskRequest {
-                prompt: Some("What changed?".into()),
-                author: None,
-                ..Default::default()
-            },
-            &scope(),
-        )
+        .summarize_recent(AgentTaskRequest::default(), &scope())
         .await
         .unwrap();
     let prompts = stub.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains("What changed?"));
+    assert!(prompts[0].contains("Summarize recent work"));
     assert!(prompts[0].contains("Add the importer"));
     assert!(!prompts[0].contains("Test the importer"));
     assert_eq!(result.summary_payload.content, "Recent work summary.");
@@ -541,11 +556,147 @@ async fn plain_summary_preloads_configured_history_without_submission_or_citatio
     );
 }
 
+/// Counts which model method each route calls.
+#[derive(Default)]
+struct RouteProbe {
+    summaries: std::sync::atomic::AtomicUsize,
+    answers: std::sync::atomic::AtomicUsize,
+    extraction: Mutex<Option<BriefingExtraction>>,
+}
+
+struct Probe(Arc<RouteProbe>);
+
+impl ChroniclerModel for Probe {
+    fn summarize_recent(
+        &self,
+        _prompt: String,
+    ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<String, ModelError>> {
+        self.0
+            .summaries
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok("Recent work summary.".to_owned()) })
+    }
+
+    fn answer_with_tools(
+        &self,
+        input: ChroniclerInput,
+    ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
+        self.0
+            .answers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            input
+                .toolset
+                .git()
+                .call(GIT_LOG, json!({"grep": "importer", "count": 5}));
+            Ok(self.0.extraction.lock().unwrap().clone().unwrap())
+        })
+    }
+}
+
+fn probe_agent(extraction: BriefingExtraction) -> (Arc<RouteProbe>, Chronicler<Probe>) {
+    let probe = Arc::new(RouteProbe::default());
+    *probe.extraction.lock().unwrap() = Some(extraction);
+    let agent = Chronicler::new(ChroniclerConfig::default(), Probe(probe.clone()))
+        .with_history(|_| history());
+    (probe, agent)
+}
+
+fn counts(probe: &RouteProbe) -> (usize, usize) {
+    (
+        probe.summaries.load(std::sync::atomic::Ordering::SeqCst),
+        probe.answers.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
 #[tokio::test]
-async fn plain_summary_defaults_to_ten_commits_and_preserves_unavailable_notice() {
+async fn without_a_prompt_the_briefer_summarizes_recent_history_and_offers_no_tools() {
+    let (probe, agent) = probe_agent(summary("Unused.", vec![]));
+    let briefer: &dyn Briefer = &agent;
+    for prompt in [None, Some("".to_owned()), Some("  \n\t ".to_owned())] {
+        let request = AgentTaskRequest {
+            prompt,
+            ..Default::default()
+        };
+        let result = briefer.brief(request, &scope()).await.unwrap();
+        assert_eq!(result.task, AgentTask::Default);
+        assert_eq!(result.prompt_payload, None);
+        assert_eq!(
+            result.run.prompt_version.as_deref(),
+            Some("chronicler-summary-v1")
+        );
+        assert!(result.citations.is_empty());
+        // Only the Rust-initiated preload; the model made no tool call.
+        let tools: Vec<&str> = result.tool_calls.iter().map(|c| c.tool.as_str()).collect();
+        assert_eq!(tools, ["git_log"]);
+    }
+    assert_eq!(counts(&probe), (3, 0), "answer_with_tools is never called");
+}
+
+#[tokio::test]
+async fn with_a_prompt_the_briefer_runs_the_tool_path_and_validates_citations() {
+    let (probe, agent) = probe_agent(summary(
+        "The importer was added [1].",
+        vec![commit("a1b2c3d4")],
+    ));
+    let briefer: &dyn Briefer = &agent;
+    let request = AgentTaskRequest {
+        prompt: Some("Did we add an importer?".to_owned()),
+        author: Some("ada".to_owned()),
+        ..Default::default()
+    };
+    let result = briefer.brief(request, &scope()).await.unwrap();
+    assert_eq!(counts(&probe), (0, 1), "summarize_recent is never called");
+    assert_eq!(result.task, AgentTask::Prompt);
+    assert_eq!(
+        result.run.prompt_version.as_deref(),
+        Some("chronicler-query-v1")
+    );
+    assert_eq!(result.citations.len(), 1);
+    assert_eq!(
+        result.citations[0].location,
+        CitationLocation::Commit {
+            hash: hash("a1b2c3d4"),
+            subject: "Add the importer".to_owned()
+        }
+    );
+    let tools: Vec<&str> = result.tool_calls.iter().map(|c| c.tool.as_str()).collect();
+    assert_eq!(tools, ["git_log", "submit"]);
+    // The filter arguments the model sent are recorded as sent.
+    let input: Value = serde_json::from_str(&result.tool_calls[0].input).unwrap();
+    assert_eq!(input["grep"], "importer");
+}
+
+#[tokio::test]
+async fn the_tool_route_rejects_an_unknown_commit_and_a_file_citation() {
+    for citation in [
+        // A real-looking hash the tools never returned.
+        commit("deadbeef"),
+        BriefingCitation::File {
+            path: "src/lib.rs".to_owned(),
+            start_line: 1,
+            end_line: 1,
+        },
+    ] {
+        let (probe, agent) = probe_agent(summary("Claim [1].", vec![citation]));
+        let briefer: &dyn Briefer = &agent;
+        let error = briefer
+            .brief(question("Did we ship it?"), &scope())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ParseError::InvalidOutput { attempts: 3, .. }),
+            "{error:?}"
+        );
+        assert_eq!(counts(&probe), (0, 3));
+    }
+}
+
+#[tokio::test]
+async fn plain_summary_defaults_to_ten_commits_and_preserves_not_a_repository_notice() {
     let stub = Stub::always(vec![], summary("Unused", vec![]));
     let result = chronicler(&stub)
-        .brief(AgentTaskRequest::default(), &scope())
+        .summarize_recent(AgentTaskRequest::default(), &scope())
         .await
         .unwrap();
     assert_eq!(
@@ -553,7 +704,7 @@ async fn plain_summary_defaults_to_ten_commits_and_preserves_unavailable_notice(
         10
     );
     let result = chronicler_over(&stub, Arc::new(InMemoryGit::not_a_repository()))
-        .brief(AgentTaskRequest::default(), &scope())
+        .summarize_recent(AgentTaskRequest::default(), &scope())
         .await
         .unwrap();
     assert_eq!(
@@ -565,7 +716,7 @@ async fn plain_summary_defaults_to_ten_commits_and_preserves_unavailable_notice(
 struct PlainResponses(Mutex<std::collections::VecDeque<String>>);
 
 impl ChroniclerModel for PlainResponses {
-    fn summarize(
+    fn summarize_recent(
         &self,
         _prompt: String,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<String, ModelError>> {
@@ -578,7 +729,7 @@ impl ChroniclerModel for PlainResponses {
         Box::pin(async move { Ok(next) })
     }
 
-    fn brief(
+    fn answer_with_tools(
         &self,
         _input: ChroniclerInput,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
@@ -593,7 +744,7 @@ async fn plain_summary_retries_invalid_text_with_one_history_read() {
     ));
     let agent = Chronicler::new(ChroniclerConfig::default(), model).with_history(|_| history());
     let result = agent
-        .brief(AgentTaskRequest::default(), &scope())
+        .summarize_recent(AgentTaskRequest::default(), &scope())
         .await
         .unwrap();
     assert_eq!(result.run.attempts, 2);
@@ -606,7 +757,7 @@ async fn plain_summary_retries_invalid_text_with_one_history_read() {
     ));
     let agent = Chronicler::new(ChroniclerConfig::default(), model).with_history(|_| history());
     let error = agent
-        .brief(AgentTaskRequest::default(), &scope())
+        .summarize_recent(AgentTaskRequest::default(), &scope())
         .await
         .unwrap_err();
     assert!(matches!(

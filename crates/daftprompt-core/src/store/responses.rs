@@ -606,9 +606,13 @@ impl Store {
         raws.into_iter().map(into_outcome).collect()
     }
 
-    /// The newest *usable* response of `agent` for one project path,
-    /// whatever its `request_key` and `config_key` (Epic 008).
+    /// The newest *usable default-task* response of `agent` for one project
+    /// path, whatever its `config_key` (Epic 008).
     ///
+    /// Only rows whose stored snapshot records `task.kind == "default"`
+    /// qualify: a prompted answer (Epic 010) is a different task and must not
+    /// stand in for the project's default briefing. A request key is a hash,
+    /// so the task is read from the snapshot while decoding, not from SQL.
     /// Rows are read newest first by `(created_at, id)`. An unusable row (an
     /// unsupported version, malformed JSON, ...) is skipped in favour of the
     /// next older usable one, so a single corrupt snapshot does not hide an
@@ -631,7 +635,9 @@ impl Store {
             raw_row,
         )?;
         for raw in rows {
-            if let ResponseOutcome::Usable(stored) = into_outcome(raw?)? {
+            if let ResponseOutcome::Usable(stored) = into_outcome(raw?)?
+                && stored.response.details.task == AgentTask::Default
+            {
                 return Ok(Some(*stored));
             }
         }

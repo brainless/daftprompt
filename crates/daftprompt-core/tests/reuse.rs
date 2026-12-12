@@ -1,7 +1,8 @@
 //! Verified reuse of stored Chronicler, Surveyor, and Operator responses
 //! (Epic 007, Tasks C1 and C2): stub models run through the briefing service
 //! against temporary SQLite databases and real temporary Git repositories and
-//! worktrees. No credentials. Tests skip quietly when `git` is not installed.
+//! worktrees. No credentials. The code under test reads history with gix; the
+//! `git` binary only builds fixtures, and tests skip quietly when it is absent.
 
 use std::path::Path;
 use std::process::Command;
@@ -9,8 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use daftprompt_core::chronicler::{ChroniclerInput, ChroniclerModel};
-use daftprompt_core::git_tools::SubprocessGit;
-use daftprompt_core::git_tools::{GitError, GitToolConfig};
+use daftprompt_core::git_tools::{GitError, GitToolConfig, GixHistory};
 use daftprompt_core::operator::{OperatorInput, OperatorModel};
 use daftprompt_core::store::{ResponseOutcome, ResponseQuery, ReuseInputsV1, StoredAgent};
 use daftprompt_core::surveyor::{SurveyorInput, SurveyorModel};
@@ -89,7 +89,7 @@ struct Stub {
 }
 
 impl ChroniclerModel for Stub {
-    fn summarize(
+    fn summarize_recent(
         &self,
         _prompt: String,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<String, ModelError>> {
@@ -100,11 +100,18 @@ impl ChroniclerModel for Stub {
         Box::pin(async { Ok("Recent work: **demo**.".to_owned()) })
     }
 
-    fn brief(
+    fn answer_with_tools(
         &self,
         _input: ChroniclerInput,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
-        Box::pin(async { Err(ModelError::Provider("unused".to_owned())) })
+        // Questions take the tool route; count them like summaries.
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(BriefingExtraction {
+                summary: "The history does not show this.".to_owned(),
+                citations: Vec::new(),
+            })
+        })
     }
 }
 
@@ -236,7 +243,7 @@ fn default_task() -> AgentTaskRequest {
 }
 
 fn head(root: &Path) -> String {
-    SubprocessGit::new(root, &GitToolConfig::default())
+    GixHistory::new(root, &GitToolConfig::default())
         .head_commit()
         .unwrap()
 }
@@ -729,11 +736,11 @@ fn git_identity_queries_report_head_and_subpath() {
     }
     let config = GitToolConfig::default();
     let repo = repo();
-    let top = SubprocessGit::new(repo.path(), &config);
+    let top = GixHistory::new(repo.path(), &config);
     let hash = top.head_commit().unwrap();
     assert!(hash.len() == 40 || hash.len() == 64);
     assert_eq!(top.repository_subpath().unwrap(), "");
-    let sub = SubprocessGit::new(repo.path().join("sub"), &config);
+    let sub = GixHistory::new(repo.path().join("sub"), &config);
     assert_eq!(sub.repository_subpath().unwrap(), "sub");
     let identity = sub.identity().unwrap();
     assert_eq!(
@@ -741,21 +748,61 @@ fn git_identity_queries_report_head_and_subpath() {
         (hash.as_str(), "sub")
     );
 
-    // No repository, no commits, no git, and a bad directory: unknown.
+    // The identity matches what the git binary reports for the same repository.
+    let reported = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["rev-parse", "HEAD"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("git runs");
+    assert_eq!(hash, String::from_utf8_lossy(&reported.stdout).trim());
+
+    // A linked worktree has the same HEAD commit and the same subpath; a
+    // shallow clone has the same HEAD commit.
+    let parent = tempfile::tempdir().unwrap();
+    let linked = worktree(repo.path(), parent.path());
+    assert_eq!(
+        GixHistory::new(&linked, &config).identity().unwrap(),
+        top.identity().unwrap()
+    );
+    assert_eq!(
+        GixHistory::new(linked.join("sub"), &config)
+            .identity()
+            .unwrap(),
+        sub.identity().unwrap()
+    );
+    let clones = tempfile::tempdir().unwrap();
+    let shallow = clones.path().join("shallow");
+    git(
+        clones.path(),
+        DAY1,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            &format!("file://{}", repo.path().display()),
+            "shallow",
+        ],
+    );
+    assert_eq!(
+        GixHistory::new(&shallow, &config).identity().unwrap(),
+        top.identity().unwrap()
+    );
+
+    // No repository, no commits, and a missing directory: unknown.
     let plain = tempfile::tempdir().unwrap();
-    let plain_git = SubprocessGit::new(plain.path(), &config);
+    let plain_git = GixHistory::new(plain.path(), &config);
     assert_eq!(plain_git.head_commit(), Err(GitError::NotARepository));
     assert!(plain_git.identity().is_none());
     let unborn = tempfile::tempdir().unwrap();
     git(unborn.path(), DAY1, &["init", "-q"]);
-    let unborn_git = SubprocessGit::new(unborn.path(), &config);
+    let unborn_git = GixHistory::new(unborn.path(), &config);
     assert!(unborn_git.head_commit().is_err());
     assert!(unborn_git.identity().is_none());
-    let missing = SubprocessGit::new(repo.path(), &config).with_program("daftprompt-no-such-git");
-    assert!(matches!(
-        missing.head_commit(),
-        Err(GitError::Unavailable(_))
-    ));
+    let missing = GixHistory::new(repo.path().join("no-such-dir"), &config);
+    assert_eq!(missing.head_commit(), Err(GitError::NotARepository));
     assert!(missing.identity().is_none());
 }
 

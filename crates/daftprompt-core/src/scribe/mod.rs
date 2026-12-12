@@ -24,7 +24,7 @@ pub use config::{
     ScribeConfig,
 };
 pub use model::{BoxFuture, ExtractionModel, ModelError, ModelInput, RigExtractor};
-pub use prompt::{PROMPT_VERSION, SYSTEM_PROMPT, render_segments};
+pub use prompt::{PROMPT_VERSION, PromptVariant, SYSTEM_PROMPT, render_segments};
 
 use crate::access::ProjectScope;
 use crate::text::{
@@ -168,6 +168,11 @@ impl<M: ExtractionModel> Scribe<M> {
                 prompt::render_structure(text, &tree)
             },
             content_type,
+            prompt_variant: if self.config.legacy_v3 {
+                None
+            } else {
+                self.config.prompt_variant
+            },
             feedback: None,
             context,
         };

@@ -31,11 +31,15 @@ impl ExtractionModel for ScribeStub {
     }
 }
 
-/// Reads the log, then cites its first commit.
-struct ChroniclerStub;
+/// Summarizes for the default task; a question reads the log, then cites its
+/// first commit. `answers` counts tool-route runs.
+#[derive(Default)]
+struct ChroniclerStub {
+    answers: Arc<std::sync::atomic::AtomicUsize>,
+}
 
 impl ChroniclerModel for ChroniclerStub {
-    fn summarize(
+    fn summarize_recent(
         &self,
         prompt: String,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<String, ModelError>> {
@@ -45,12 +49,17 @@ impl ChroniclerModel for ChroniclerStub {
         })
     }
 
-    fn brief(
+    fn answer_with_tools(
         &self,
         input: ChroniclerInput,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
+        self.answers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
-            input.toolset.git().call("git_log", json!({}));
+            input
+                .toolset
+                .git()
+                .call("git_log", json!({"grep": "importer"}));
             Ok(BriefingExtraction {
                 summary: format!("Recent work: {} [1]", input.prompt.len()),
                 citations: vec![BriefingCitation::Commit {
@@ -118,6 +127,7 @@ struct Fixture {
     app: Router,
     project: Project,
     folder: tempfile::TempDir,
+    answers: Arc<std::sync::atomic::AtomicUsize>,
     _db: tempfile::TempDir,
 }
 
@@ -132,8 +142,12 @@ fn fixture(policy: Option<Arc<dyn RootPolicy>>, with_chronicler: bool) -> Fixtur
         HASH,
         "Add the importer",
     )]));
-    let chronicler = Chronicler::new(ChroniclerConfig::default(), ChroniclerStub)
-        .with_history(move |_| history.clone());
+    let answers = Arc::new(std::sync::atomic::AtomicUsize::default());
+    let stub = ChroniclerStub {
+        answers: answers.clone(),
+    };
+    let chronicler =
+        Chronicler::new(ChroniclerConfig::default(), stub).with_history(move |_| history.clone());
     let mut state = AppState::new(Arc::new(scribe), ApiConfig::default())
         .with_clarifier(Arc::new(Explainer::new(
             ExplainerConfig::default(),
@@ -150,6 +164,7 @@ fn fixture(policy: Option<Arc<dyn RootPolicy>>, with_chronicler: bool) -> Fixtur
         app: router(state),
         project,
         folder,
+        answers,
         _db: db,
     }
 }
@@ -211,19 +226,57 @@ async fn history_with_an_empty_body_runs_the_default_task() {
 }
 
 #[tokio::test]
-async fn history_with_a_prompt_records_the_prompt_node() {
+async fn history_with_a_prompt_goes_through_the_tool_path() {
     let fx = fixture(None, true);
     let uri = format!("/projects/{}/history", fx.project.id);
     let body = json!({"prompt": "what changed in auth?", "author": "ada"});
     let (status, json) = post(&fx.app, &uri, Body::from(body.to_string())).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["task"]["kind"], "prompt");
+    assert_eq!(json["run"]["prompt_version"], "chronicler-query-v1");
     assert_eq!(json["prompt_payload"]["content"], "what changed in auth?");
     let nodes = json["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[0]["author"], "ada");
     assert_eq!(nodes[1]["parent_id"], nodes[0]["id"]);
     assert_eq!(json["run_inputs"][0]["node_id"], nodes[0]["id"]);
+
+    // The model's tool call and its submission are recorded; the citation
+    // resolves to the full hash of a commit the tool returned.
+    let tools: Vec<&str> = json["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["git_log", "submit"]);
+    assert_eq!(json["citations"].as_array().unwrap().len(), 1);
+    assert_eq!(json["citations"][0]["index"], 1);
+    assert_eq!(json["citations"][0]["location"]["hash"], HASH);
+    assert_eq!(fx.answers.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_blank_prompt_is_the_default_task_and_a_prompted_response_is_never_reused() {
+    let fx = fixture(None, true);
+    let uri = format!("/projects/{}/history", fx.project.id);
+    let (status, json) = post(
+        &fx.app,
+        &uri,
+        Body::from(json!({"prompt": "  \n "}).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["task"]["kind"], "default");
+    assert_eq!(json["run"]["prompt_version"], "chronicler-summary-v1");
+    assert_eq!(json["tool_calls"].as_array().unwrap().len(), 1);
+    assert_eq!(fx.answers.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let body = json!({"prompt": "did we add an importer?"}).to_string();
+    let (_, first) = post(&fx.app, &uri, Body::from(body.clone())).await;
+    let (_, second) = post(&fx.app, &uri, Body::from(body)).await;
+    assert_eq!(fx.answers.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_ne!(first["run"]["id"], second["run"]["id"]);
 }
 
 #[tokio::test]
@@ -292,7 +345,10 @@ async fn agents_lists_every_configured_agent_without_credentials() {
     let chronicler = &agents[2];
     assert_eq!(chronicler["provider"], "neuralwatt");
     assert_eq!(chronicler["model"], "glm-5.3-flash");
-    assert_eq!(chronicler["prompt_version"], "chronicler-summary-v1");
+    assert_eq!(
+        chronicler["prompt_version"],
+        "chronicler-summary-v1,chronicler-query-v1"
+    );
     assert_eq!(agents[0]["prompt_version"], "scribe-v4");
 
     // Without a Chronicler it is simply not listed.

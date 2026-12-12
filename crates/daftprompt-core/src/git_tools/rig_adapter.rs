@@ -20,11 +20,13 @@ macro_rules! adapter {
             type Error = Infallible;
 
             fn description(&self) -> String {
-                GitToolbox::definitions()[$idx].1.to_string()
+                GitToolbox::definitions_for(self.0.config())[$idx]
+                    .1
+                    .to_string()
             }
 
             fn parameters(&self) -> Value {
-                GitToolbox::definitions()[$idx].2.clone()
+                GitToolbox::definitions_for(self.0.config())[$idx].2.clone()
             }
 
             async fn call(&self, arguments: Value) -> Result<String, Infallible> {

@@ -48,8 +48,8 @@ pub mod text;
 
 pub use scribe::{
     BoxFuture, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_SEGMENTS,
-    DEFAULT_TIMEOUT, ExtractionModel, ModelError, ModelInput, PROMPT_VERSION, Parser, RigExtractor,
-    SYSTEM_PROMPT, Scribe, ScribeConfig, render_segments,
+    DEFAULT_TIMEOUT, ExtractionModel, ModelError, ModelInput, PROMPT_VERSION, Parser,
+    PromptVariant, RigExtractor, SYSTEM_PROMPT, Scribe, ScribeConfig, render_segments,
 };
 pub use text::{
     AnchoredSpan, LineColumn, Segment, SegmentRange, SpanError, anchor_reference, anchor_span,

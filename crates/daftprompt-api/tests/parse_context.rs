@@ -226,3 +226,34 @@ async fn a_context_store_error_parses_without_context() {
     assert!(json.get("context_sources").is_none());
     assert_eq!(json["run"]["project_id"], fx.project.id);
 }
+
+#[tokio::test]
+async fn configured_prompt_variant_is_recorded_on_parse() {
+    let inputs = Arc::new(Mutex::new(Vec::new()));
+    let config = ScribeConfig::new()
+        .with_prompt_variant("chat-v1")
+        .expect("known variant");
+    let scribe = Scribe::new(config, Recording(inputs.clone()));
+    let app = router(AppState::new(Arc::new(scribe), ApiConfig::default()));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/parse")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "text": "User: how?\nClaude: Try a cache." }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["run"]["prompt_version"], "scribe-v4+chat-v1+plain-v1");
+    assert_eq!(
+        inputs.lock().unwrap()[0].prompt_variant.map(|v| v.id),
+        Some("chat-v1")
+    );
+}

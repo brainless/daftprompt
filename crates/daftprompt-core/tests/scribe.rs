@@ -1414,3 +1414,47 @@ async fn spans_cannot_point_into_the_context() {
         );
     }
 }
+
+#[tokio::test]
+async fn configured_prompt_variant_is_recorded_and_sent_to_the_model() {
+    let request = || ParseRequest::new("User: what now?\nClaude: Try a cache.");
+
+    let scribe = Scribe::new(
+        config().with_prompt_variant("chat-v1").expect("known id"),
+        StubModel::valid(Extraction::default()),
+    );
+    let result = scribe.parse(request()).await.expect("parse");
+    assert_eq!(
+        result.run.prompt_version.as_deref(),
+        Some("scribe-v4+chat-v1+plain-v1")
+    );
+    let variant = scribe.model().full_inputs()[0].prompt_variant;
+    assert_eq!(variant.map(|v| v.id), Some("chat-v1"));
+
+    let scribe = Scribe::new(config(), StubModel::valid(Extraction::default()));
+    let result = scribe.parse(request()).await.expect("parse");
+    assert_eq!(
+        result.run.prompt_version.as_deref(),
+        Some("scribe-v4+plain-v1")
+    );
+    assert!(scribe.model().full_inputs()[0].prompt_variant.is_none());
+}
+
+#[tokio::test]
+async fn unknown_prompt_variant_is_rejected_by_config() {
+    let error = config().with_prompt_variant("nope").unwrap_err();
+    assert!(error.to_string().contains("chat-v1"));
+}
+
+#[tokio::test]
+async fn legacy_v3_ignores_the_prompt_variant() {
+    let mut cfg = config().with_prompt_variant("chat-v1").expect("known id");
+    cfg.legacy_v3 = true;
+    let scribe = Scribe::new(cfg, StubModel::valid(Extraction::default()));
+    let result = scribe
+        .parse(ParseRequest::new("User: hi"))
+        .await
+        .expect("parse");
+    assert_eq!(result.run.prompt_version.as_deref(), Some("scribe-v3"));
+    assert!(scribe.model().full_inputs()[0].prompt_variant.is_none());
+}

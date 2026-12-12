@@ -51,7 +51,9 @@ async fn run() -> Result<(), String> {
         .with_model(settings.model.clone())
         .with_input_limits(settings.max_input_bytes, settings.max_segments)
         .with_max_attempts(settings.max_attempts)
-        .with_timeout(settings.timeout);
+        .with_timeout(settings.timeout)
+        .with_prompt_variant_from_env()
+        .map_err(|error| error.to_string())?;
     let parser: Arc<dyn Parser> = Arc::new(Scribe::from_rig_model(scribe_config, completion_model));
 
     // The Explainer has its own provider and model; credentials are shared by

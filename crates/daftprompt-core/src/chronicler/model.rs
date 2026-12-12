@@ -1,9 +1,10 @@
 //! The briefing-model seam and the Rig-backed implementation.
 //!
-//! The active `summarize` method accepts preloaded history and returns plain
-//! text with no tools or output schema. `brief` preserves the original
-//! multi-turn tool implementation for future use. Both run under Chronicler's
-//! attempt budget and timeout; credentials are supplied by the caller.
+//! `summarize_recent` accepts preloaded history and returns plain text with no
+//! tools or output schema (the default task). `answer_with_tools` runs the
+//! multi-turn git-tool loop for a user question and submits a typed briefing.
+//! Both run under Chronicler's attempt budget and timeout; credentials are
+//! supplied by the caller.
 
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use rig::operation::Completion;
 
 pub use crate::scribe::{BoxFuture, ModelError};
 
-use super::prompt::SYSTEM_PROMPT;
+use super::prompt::QUERY_SYSTEM_PROMPT;
 use crate::git_tools::{GitHistory, GitToolConfig, GitToolbox, git_rig_tools};
 use crate::project_agent::{AttemptInput, Toolset, run_rig_agent};
 use crate::project_tools::ToolRecorder;
@@ -58,17 +59,19 @@ pub type ChroniclerInput = AttemptInput<ChroniclerTools>;
 /// the attempt budget, timeout, and all validation, so an implementation runs
 /// exactly one attempt per call.
 pub trait ChroniclerModel: Send + Sync {
-    /// Summarize supplied history without tools or a structured output schema.
-    fn summarize(&self, prompt: String) -> BoxFuture<'_, Result<String, ModelError>>;
+    /// Summarize supplied recent history without tools or a structured output
+    /// schema (the default task).
+    fn summarize_recent(&self, prompt: String) -> BoxFuture<'_, Result<String, ModelError>>;
 
-    /// Run one attempt and return the submitted briefing.
-    fn brief(
+    /// Run one tool-using attempt that answers a question, and return the
+    /// submitted briefing.
+    fn answer_with_tools(
         &self,
         input: ChroniclerInput,
     ) -> BoxFuture<'_, Result<BriefingExtraction, ModelError>>;
 }
 
-/// Rig-backed plain-text summaries and the preserved tool-based path.
+/// Rig-backed plain-text summaries and the tool-based question path.
 pub struct RigChronicler {
     model: DynModel<Completion>,
 }
@@ -87,7 +90,7 @@ impl RigChronicler {
 }
 
 impl ChroniclerModel for RigChronicler {
-    fn summarize(&self, prompt: String) -> BoxFuture<'_, Result<String, ModelError>> {
+    fn summarize_recent(&self, prompt: String) -> BoxFuture<'_, Result<String, ModelError>> {
         Box::pin(async move {
             let response = AgentBuilder::new(self.model.clone())
                 .preamble(super::prompt::SUMMARY_SYSTEM_PROMPT)
@@ -100,10 +103,10 @@ impl ChroniclerModel for RigChronicler {
         })
     }
 
-    fn brief(
+    fn answer_with_tools(
         &self,
         input: ChroniclerInput,
     ) -> BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
-        Box::pin(run_rig_agent(&self.model, SYSTEM_PROMPT, input))
+        Box::pin(run_rig_agent(&self.model, QUERY_SYSTEM_PROMPT, input))
     }
 }

@@ -12,7 +12,7 @@ use daftprompt_types::{
 };
 
 use crate::api::ApiError;
-use crate::briefing::{Briefing, Section, Slot};
+use crate::briefing::{Briefing, QuestionState, Section, Slot};
 use crate::clarify::file_range_text;
 
 /// What clicking a button does.
@@ -301,7 +301,31 @@ fn section_blocks(
     }
 }
 
-/// The Project tab: "Recent work" then "Project overview". Empty without a
+/// The question and its answer. The answer shows its
+/// commit citations as `[n] commit <short hash> <subject>`; none is a valid
+/// answer ("the history does not show this").
+fn question_blocks(blocks: &mut Vec<Block>, question: &QuestionState) {
+    blocks.push(block(BlockKind::Title(None), "Question"));
+    blocks.push(block(BlockKind::Field, question.text.clone()));
+    match &question.slot {
+        Slot::Idle => {}
+        Slot::Loading => blocks.push(block(BlockKind::Muted, "Searching the git history…")),
+        Slot::Failed(error) => blocks.push(block(BlockKind::Error, error_text(error))),
+        Slot::Ready(result) => summary_blocks(blocks, result),
+    }
+}
+
+/// The History tab body: the asked question and its answer. Empty until a
+/// question is asked (the question row above it is the prompt).
+pub fn history_blocks(briefing: &Briefing) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    if let Some(question) = &briefing.question {
+        question_blocks(&mut blocks, question);
+    }
+    blocks
+}
+
+/// The Project tab: "Recent work", then "Project overview". Empty without a
 /// briefing (the caller shows the hint).
 pub fn project_blocks(briefing: &Briefing, paths: &[ProjectPath]) -> Vec<Block> {
     let mut blocks = Vec::new();
@@ -676,6 +700,46 @@ mod tests {
         };
         assert!(button.enabled);
         assert_eq!(button.action, Action::Rerun(Section::History));
+    }
+
+    #[test]
+    fn a_question_shows_its_answer_and_commit_citations_on_the_history_tab() {
+        use crate::briefing::tests::briefing_result as result_for;
+        let mut state = BriefingState::default();
+        state.open(&stamp("p1"));
+        let request = state.ask("Did we ship 005?").unwrap();
+        let project = project_blocks(state.briefing().unwrap(), &[]);
+        assert!(project.iter().all(|b| b.text != "Question"));
+        let blocks = history_blocks(state.briefing().unwrap());
+        let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(texts[0], "Question");
+        assert_eq!(texts[1], "Did we ship 005?");
+        assert_eq!(blocks[2].kind, BlockKind::Muted);
+
+        let mut result = result_for("p1", "Yes, in one commit [1].");
+        result.citations.push(CitationInfo {
+            index: 1,
+            context_id: "c".into(),
+            location: CitationLocation::Commit {
+                hash: "abcdef0123456789".into(),
+                subject: "Land Epic 005".into(),
+            },
+        });
+        state.apply_question(crate::briefing::QuestionMessage {
+            request,
+            outcome: Ok(delivered(result)),
+        });
+        let blocks = history_blocks(state.briefing().unwrap());
+        let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(texts[2], "Yes, in one commit [1].");
+        assert_eq!(texts[3], "[1] commit abcdef0 Land Epic 005");
+        assert_eq!(texts.len(), 4);
+        let empty = {
+            let mut fresh = BriefingState::default();
+            fresh.open(&stamp("p9"));
+            history_blocks(fresh.briefing().unwrap())
+        };
+        assert!(empty.is_empty());
     }
 
     #[test]

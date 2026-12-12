@@ -23,6 +23,9 @@ pub struct ModelInput {
     pub segments: String,
     /// Format used for structure and prompt selection.
     pub content_type: daftprompt_types::ContentType,
+    /// Prompt variant this call uses; `None` is the original prompt. Set from
+    /// the configuration today; a per-request override can set it later.
+    pub prompt_variant: Option<&'static prompt::PromptVariant>,
     /// Corrective feedback for a follow-up call; the extractor appends it to the prompt.
     pub feedback: Option<String>,
     /// Stored project briefings sent as reference material, empty when none.
@@ -61,6 +64,13 @@ pub trait ExtractionModel: Send + Sync {
 /// `from_env` constructor) and passes the resulting model in, so no credential
 /// is read from or stored in this crate.
 pub struct RigExtractor {
+    /// Extractors for the original prompt (`None`) and for every registered
+    /// variant, each as (plain, markdown). Building them is cheap.
+    extractors: Vec<ExtractorPair>,
+}
+
+struct ExtractorPair {
+    variant: Option<&'static prompt::PromptVariant>,
     plain: rig::extractor::Extractor<Extraction>,
     markdown: rig::extractor::Extractor<Extraction>,
 }
@@ -68,34 +78,57 @@ pub struct RigExtractor {
 impl RigExtractor {
     /// Wrap a Rig completion model.
     ///
-    /// The Scribe system prompt is appended to the extractor's fixed preamble.
-    /// Rig's own retry count is left at zero: Scribe's loop owns the single
-    /// attempt budget so validation failures and deserialization failures
-    /// share it and every retry is a fresh attempt with no feedback.
+    /// The Scribe system prompt is appended to the extractor's fixed preamble,
+    /// so it is a real system prompt. Rig's own retry count is left at zero:
+    /// Scribe's loop owns the single attempt budget so validation failures and
+    /// deserialization failures share it and every retry is a fresh attempt
+    /// with no feedback.
     pub fn from_model<M>(model: M) -> Self
     where
         M: Into<rig::DynModel<rig::operation::Completion>>,
     {
+        use daftprompt_types::ContentType::{Markdown, Plain};
+
         let model = model.into();
-        let build = |content_type| {
-            rig::extractor::ExtractorBuilder::<Extraction>::new(model.clone())
-                .append_preamble(&prompt::system_prompt(content_type))
-                .retries(0)
-                .build()
+        let effort = crate::llm::env_string(crate::llm::REASONING_EFFORT_ENV);
+        let build = |content_type, variant| {
+            let builder = rig::extractor::ExtractorBuilder::<Extraction>::new(model.clone())
+                .append_preamble(&prompt::system_prompt_with(content_type, variant))
+                .retries(0);
+            match &effort {
+                Some(effort) => builder
+                    .additional_params(serde_json::json!({"reasoning_effort": effort}))
+                    .build(),
+                None => builder.build(),
+            }
         };
-        Self {
-            plain: build(daftprompt_types::ContentType::Plain),
-            markdown: build(daftprompt_types::ContentType::Markdown),
-        }
+        let extractors = std::iter::once(None)
+            .chain(prompt::variants().iter().map(Some))
+            .map(|variant| ExtractorPair {
+                variant,
+                plain: build(Plain, variant),
+                markdown: build(Markdown, variant),
+            })
+            .collect();
+        Self { extractors }
     }
 }
 
 impl ExtractionModel for RigExtractor {
     fn extract(&self, input: ModelInput) -> BoxFuture<'_, Result<Extraction, ModelError>> {
         Box::pin(async move {
+            let Some(pair) = self
+                .extractors
+                .iter()
+                .find(|pair| pair.variant == input.prompt_variant)
+            else {
+                return Err(ModelError::Internal(
+                    "no extractor for the requested prompt variant".to_owned(),
+                ));
+            };
             let extractor = match input.content_type {
-                daftprompt_types::ContentType::Plain => &self.plain,
-                daftprompt_types::ContentType::Markdown => &self.markdown,
+                daftprompt_types::ContentType::Plain => &pair.plain,
+                daftprompt_types::ContentType::Markdown => &pair.markdown,
             };
             let message = prompt::user_message(&input.segments, &input.context);
             let prompt = match &input.feedback {

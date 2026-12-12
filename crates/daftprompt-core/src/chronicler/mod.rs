@@ -1,17 +1,19 @@
 //! Chronicler: the git-history briefing agent of
 //! [Epic 006](../../../epics/006-project-briefing.md).
 //!
-//! The active path preloads recent history and requests a plain-text summary.
-//! The separate, unused `brief_with_tools` path reads history with two read-only tools
-//! (`git_log`, `git_show`) and submits a typed
-//! [`BriefingExtraction`](daftprompt_types::BriefingExtraction) through a
-//! schema-defined output tool: a Markdown summary and the commits it cites.
-//! Rust validates every citation against what the tools actually returned in
-//! that run and builds all records; the model never proposes IDs, hashes of
-//! unseen commits, or labels.
+//! Two routes, chosen by [`Briefer::brief`] from the request's prompt:
 //!
-//! The default task summarizes recent work. An optional user prompt replaces
-//! the task and becomes a root prompt node. The multi-turn loop, attempts and
+//! - No prompt: [`Chronicler::summarize_recent`] preloads recent history and
+//!   requests a plain-text summary with no tools (`chronicler-summary-v1`).
+//! - A prompt: [`Chronicler::answer`] lets the model query history with two
+//!   read-only tools (`git_log`, `git_show`) and submit a typed
+//!   [`BriefingExtraction`](daftprompt_types::BriefingExtraction) through a
+//!   schema-defined output tool: a Markdown answer and the commits it cites
+//!   (`chronicler-query-v1`). Rust validates every citation against what the
+//!   tools actually returned in that run and builds all records; the model
+//!   never proposes IDs, hashes of unseen commits, or labels.
+//!
+//! A prompt becomes a root prompt node. The multi-turn loop, attempts and
 //! timeout come from the shared [`project_agent`](crate::project_agent)
 //! runner. Tests use [`ChroniclerModel`] stubs and an in-memory git double and
 //! never need model credentials.
@@ -35,10 +37,12 @@ pub use config::{
 pub use model::{
     BoxFuture, ChroniclerInput, ChroniclerModel, ChroniclerTools, ModelError, RigChronicler,
 };
-pub use prompt::{PROMPT_VERSION, SYSTEM_PROMPT};
+pub use prompt::{
+    QUERY_PROMPT_VERSION, QUERY_SYSTEM_PROMPT, SUMMARY_PROMPT_VERSION, SUMMARY_SYSTEM_PROMPT,
+};
 
 use crate::access::ProjectScope;
-use crate::git_tools::{GitHistory, GitToolbox, SubprocessGit};
+use crate::git_tools::{GitHistory, GitToolbox, GixHistory};
 use crate::project_agent::{Briefer, RunLimits, Toolset, run_attempts};
 use crate::scribe::support;
 use crate::store::ReuseInputsV1;
@@ -60,11 +64,11 @@ impl<M: ChroniclerModel> Chronicler<M> {
         Self {
             config,
             model,
-            history: Arc::new(move |scope| Arc::new(SubprocessGit::new(&scope.root, &tools))),
+            history: Arc::new(move |scope| Arc::new(GixHistory::new(&scope.root, &tools))),
         }
     }
 
-    /// Read history through `factory` instead of the `git` subprocess, for
+    /// Read history through `factory` instead of the in-process `gix` reader, for
     /// example an in-memory double in tests.
     pub fn with_history(
         mut self,
@@ -79,26 +83,34 @@ impl<M: ChroniclerModel> Chronicler<M> {
         &self.config
     }
 
-    /// Preserved tool-based path for future use; no API route invokes it.
+    /// Answer a question from history through the git tools.
     ///
-    /// The request is validated before any model call: an oversized prompt or
-    /// author is rejected, never truncated; a blank prompt means the default
-    /// task. Each attempt then runs the model with a fresh toolbox. Invalid
+    /// This is the route of every request with a prompt. The request is
+    /// validated before any model call: an oversized prompt or author is
+    /// rejected, never truncated. A request without a usable prompt (absent or
+    /// blank) is not a question and is refused as an invalid request; the
+    /// [`Briefer`] impl sends it to [`Chronicler::summarize_recent`] instead.
+    /// Each attempt then runs the model with a fresh toolbox. Invalid
     /// output (a bad schema, no submission, a turn-limit overrun, an unseen or
     /// ambiguous commit citation, or a bad marker) consumes the attempt
     /// budget, and each retry gets the rejection reason and fresh tools. A provider
     /// error or an attempt timeout (which covers the whole tool loop) is
     /// returned immediately. A partial result is never returned.
     ///
-    /// A folder that is not a repository, or a machine without `git`, is not
-    /// an error: the briefing says so and carries a notice.
-    pub async fn brief_with_tools(
+    /// A folder that is not a repository is not an error: the answer says so
+    /// and carries a notice.
+    pub async fn answer(
         &self,
         request: AgentTaskRequest,
         scope: &ProjectScope,
     ) -> Result<BriefingResult, ParseError> {
         check_request(&request, &self.config)?;
-        let prompt = prompt::render_prompt(request.prompt_text());
+        let Some(question) = request.prompt_text() else {
+            return Err(ParseError::InvalidRequest {
+                detail: "a history question needs a prompt".to_owned(),
+            });
+        };
+        let prompt = prompt::render_query_prompt(question);
         let history = (self.history)(scope);
 
         let started_at = support::now();
@@ -120,7 +132,7 @@ impl<M: ChroniclerModel> Chronicler<M> {
                 tools.recorder().set_log(log.clone());
                 tools
             },
-            |input| self.model.brief(input),
+            |input| self.model.answer_with_tools(input),
             |extraction, tools| validate::validate(extraction, tools.recorder(), &self.config),
         )
         .await?;
@@ -141,9 +153,10 @@ impl<M: ChroniclerModel> Chronicler<M> {
         })
     }
 
-    /// Active path: Rust reads history once, then the model returns plain text.
-    /// Custom prompts use the same bounded history; no tools are exposed.
-    pub async fn brief(
+    /// Default task: Rust reads recent history once, then the model returns
+    /// plain text. No tools are exposed and the request's prompt, if any, is
+    /// ignored (the [`Briefer`] impl only routes prompt-less requests here).
+    pub async fn summarize_recent(
         &self,
         request: AgentTaskRequest,
         scope: &ProjectScope,
@@ -173,7 +186,7 @@ impl<M: ChroniclerModel> Chronicler<M> {
         .map_err(|error| ParseError::Internal {
             detail: format!("history read failed: {error}"),
         })?;
-        let prompt = prompt::render_summary_prompt(request.prompt_text(), &history);
+        let prompt = prompt::render_summary_prompt(&history);
         let completed = run_attempts(
             RunLimits {
                 max_turns: 1,
@@ -187,7 +200,7 @@ impl<M: ChroniclerModel> Chronicler<M> {
             },
             |input| {
                 Box::pin(async move {
-                    let summary = self.model.summarize(input.prompt).await?;
+                    let summary = self.model.summarize_recent(input.prompt).await?;
                     Ok(daftprompt_types::BriefingExtraction {
                         summary,
                         citations: vec![],
@@ -252,29 +265,39 @@ impl<M: ChroniclerModel> Chronicler<M> {
     }
 
     /// A hash of everything that determines this agent's output for a task:
-    /// see [`Briefer::cache_identity`]. Only the active summary prompt is
-    /// included; the preserved tool path is not reachable.
+    /// see [`Briefer::cache_identity`]. Both routes' system prompts (version and
+    /// text) are included, so editing either changes the key. Prompted requests
+    /// are never reused, but their stored rows carry this key too.
     pub fn cache_identity(&self) -> String {
         let settings = self.config.model_settings();
         crate::project_agent::config_key(
             "chronicler",
             &settings.provider,
             &settings.model,
-            &[(
-                prompt::SUMMARY_PROMPT_VERSION,
-                prompt::SUMMARY_SYSTEM_PROMPT,
-            )],
+            &[
+                (
+                    prompt::SUMMARY_PROMPT_VERSION,
+                    prompt::SUMMARY_SYSTEM_PROMPT,
+                ),
+                (prompt::QUERY_PROMPT_VERSION, prompt::QUERY_SYSTEM_PROMPT),
+            ],
             self.config.cache_settings(),
         )
     }
 
-    /// How this agent is configured, for `GET /agents`.
+    /// How this agent is configured, for `GET /agents`. `prompt_version` lists
+    /// both routes, comma separated: the default summary, then the question
+    /// route.
     pub fn info(&self) -> AgentInfo {
         AgentInfo {
             kind: "chronicler".to_owned(),
             provider: self.config.provider.clone(),
             model: self.config.model.clone(),
-            prompt_version: prompt::SUMMARY_PROMPT_VERSION.to_owned(),
+            prompt_version: format!(
+                "{},{}",
+                prompt::SUMMARY_PROMPT_VERSION,
+                prompt::QUERY_PROMPT_VERSION
+            ),
         }
     }
 }
@@ -331,7 +354,14 @@ where
         scope: &ProjectScope,
     ) -> BoxFuture<'a, Result<BriefingResult, ParseError>> {
         let scope = scope.clone();
-        Box::pin(async move { Chronicler::brief(self, request, &scope).await })
+        Box::pin(async move {
+            // The one dispatch point: no usable prompt is the default task.
+            if request.prompt_text().is_none() {
+                Chronicler::summarize_recent(self, request, &scope).await
+            } else {
+                Chronicler::answer(self, request, &scope).await
+            }
+        })
     }
 
     fn verify_reuse<'a>(
