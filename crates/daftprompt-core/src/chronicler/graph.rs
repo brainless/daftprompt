@@ -10,7 +10,7 @@ use daftprompt_types::{
 };
 
 use super::config::ChroniclerConfig;
-use super::prompt::PROMPT_VERSION;
+use super::prompt::{QUERY_PROMPT_VERSION, SUMMARY_PROMPT_VERSION};
 use crate::git_tools::{GitProblem, GitToolbox};
 use crate::project_agent::{BriefingBuild, PromptRecord, ValidatedCitation, build_briefing};
 use crate::project_tools::RecordedCall;
@@ -34,9 +34,9 @@ pub(crate) fn build(input: Built<'_>) -> Result<BriefingResult, ParseError> {
     build_briefing(BriefingBuild {
         agent: "chronicler",
         prompt_version: if input.tool_based {
-            PROMPT_VERSION
+            QUERY_PROMPT_VERSION
         } else {
-            super::prompt::SUMMARY_PROMPT_VERSION
+            SUMMARY_PROMPT_VERSION
         },
         provider: input.config.provider.clone(),
         model: input.config.model.clone(),
@@ -66,10 +66,6 @@ fn notices(git: &GitToolbox, calls: &[RecordedCall]) -> Vec<BriefingNotice> {
             detail: "the project folder is not inside a git repository, so there is no \
                      history to summarize"
                 .to_owned(),
-        }),
-        Some(GitProblem::Unavailable(detail)) => notices.push(BriefingNotice {
-            kind: BriefingNoticeKind::GitUnavailable,
-            detail: format!("git could not be run: {detail}"),
         }),
         None => {}
     }

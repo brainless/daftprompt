@@ -27,6 +27,10 @@ sha2 = "0.10"
 # Project tools: `.gitignore`-aware traversal, glob filters, and test temp dirs.
 ignore = "0.4"
 globset = "0.4"
+# Git history reads without a `git` subprocess (epic 010). Only the features
+# the history tools need: SHA-1 objects, revision walking, and blob diffs; no
+# network transport.
+gix = { version = "0.91.0", default-features = false, features = ["sha1", "revision", "blob-diff", "parallel"] }
 # Manifest parsing for language detection (Cargo.toml, pyproject.toml).
 toml = "0.9"
 tempfile = "3"

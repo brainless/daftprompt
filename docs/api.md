@@ -515,37 +515,42 @@ curl -sS http://127.0.0.1:8080/agents
 [
   { "kind": "scribe", "provider": "openai", "model": "gpt-4o-mini", "prompt_version": "scribe-v4" },
   { "kind": "explainer", "provider": "neuralwatt", "model": "glm-5.3-flash", "prompt_version": "explainer-v1" },
-  { "kind": "chronicler", "provider": "neuralwatt", "model": "glm-5.3-flash", "prompt_version": "chronicler-summary-v1" }
+  { "kind": "chronicler", "provider": "neuralwatt", "model": "glm-5.3-flash", "prompt_version": "chronicler-summary-v1,chronicler-query-v1" }
 ]
 ```
 
 ### `POST /projects/{id}/history` (Chronicler)
 
-Summarizes recent history supplied by Rust. Before the model call, Rust reads the latest `DAFTPROMPT_CHRONICLER_COMMIT_COUNT` commits (default **10**, newest first). The model receives that bounded log and returns **plain text**, with no tools, JSON schema, or output-submission tool. The existing `git_log`/`git_show` agent is retained as `Chronicler::brief_with_tools`, but no API route invokes it.
+The route is chosen by the request's `prompt`, which is trimmed; a blank or absent prompt means no prompt.
 
-An empty body or `{}` runs the default task: summarize themes, notable changes, and areas in progress. Optional `prompt` replaces that task but uses the same supplied history; it cannot request additional history. Blank prompts mean absent; the limit is 2048 bytes. Optional `author` records the prompt author (default `unknown`, at most 200 bytes).
+- **No prompt (default task)**: Rust reads the latest `DAFTPROMPT_CHRONICLER_COMMIT_COUNT` commits (default **10**, newest first) and the model returns a **plain-text** summary of themes, notable changes, and areas in progress, with no tools, JSON schema, or output-submission tool. `run.prompt_version` is `chronicler-summary-v1`. `citations` is empty; the summary context references only its payload. `tool_calls` records the one **Rust-initiated** `git_log` read, with its output in `tool_payloads`; there is no model tool invocation or synthetic `submit` record. Retries reuse the same bounded history.
+- **With a prompt (question)**: the prompt is a question about the project's history and the model answers it with the read-only `git_log` and `git_show` tools (see below), then submits one result through the `final_result` output tool. `run.prompt_version` is `chronicler-query-v1`. The answer is Markdown in `summary_payload.content`, with `[n]` markers that refer to `citations` (numbered from 1). Every citation is a commit (`location.kind` `commit`, full `hash` and `subject`) that a tool returned in that same run; a short hash must be at least 7 hex characters and match exactly one such commit. File citations and unknown or ambiguous commits are invalid output. `tool_calls` records each model tool call (with outputs in `tool_payloads`) followed by the `submit`. A prompt never runs over preloaded history: the model must query. When the history does not contain an answer, the answer says so and `citations` may be empty. There is no separate tool-call count field; the number of `tool_calls` entries is the count.
+
+An empty body or `{}` runs the default task. The prompt limit is 2048 bytes. Optional `author` records the prompt author (default `unknown`, at most 200 bytes).
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8080/projects/$PROJECT_ID/history
 curl -sS -X POST http://127.0.0.1:8080/projects/$PROJECT_ID/history \
   -H 'content-type: application/json' \
-  -d '{"prompt":"What changed in auth?"}'
+  -d '{"prompt":"Did we work on tasks in Epic 005?"}'
 ```
 
-The HTTP response remains a `BriefingResult` JSON object. `summary_payload.content` contains the plain-text answer. `citations` is empty; the summary context references only its payload. `tool_calls` records the one **Rust-initiated** `git_log` read, with its output in `tool_payloads`; there is no model tool invocation or synthetic `submit` record. `run.prompt_version` is `chronicler-summary-v1`. Each request reads history afresh; retries reuse that same bounded history. Optional prompt nodes, run metadata, and `project_id` are unchanged.
+The HTTP response is a `BriefingResult` JSON object on both routes; a prompt adds the prompt node, the `run_input`, and the prompt payload. Reuse is unchanged: only default-task responses are reused automatically, and each prompted request runs the agent and is stored under its own request key. The system prompts' versions and texts are part of the agent's cache identity, so changing either one starts a new key.
 
-Git reads run off the async worker. Existing git process/output caps apply, including at most 50 commits by default. The configured count is clamped to these limits; invalid or zero environment values fall back to 10. Missing git, non-repository folders, and truncation retain their notices. The model is instructed to acknowledge unavailable or insufficient history.
+Git reads run off the async worker. Existing output caps apply, including at most 50 commits per `git_log`. The default route's configured count is clamped to these limits; invalid or zero environment values fall back to 10. Non-repository folders and truncation retain their notices (the `git_unavailable` notice kind is kept for compatibility but no longer produced). The model is instructed to acknowledge unavailable or insufficient history.
 
-Empty or oversized summaries are invalid output and retry within the three-attempt budget. Provider HTTP 400 `output_parse_failed` also uses that budget. Exhaustion returns `422 invalid_output`. Other errors retain the existing shapes: `404 not_found`, `403 forbidden`, `422 project_unavailable`, `400 invalid_request`, `413 oversized_input`, `502 provider_error`, `504 timeout`, and `500 internal_error`.
+On the default route, empty or oversized summaries are invalid output; on the question route, a bad schema, no submission, a turn-limit overrun, or an invalid citation or marker is. Both retry within the three-attempt budget (so does provider HTTP 400 `output_parse_failed`), and exhaustion returns `422 invalid_output`. Other errors retain the existing shapes: `404 not_found`, `403 forbidden`, `422 project_unavailable`, `400 invalid_request`, `413 oversized_input`, `502 provider_error`, `504 timeout`, and `500 internal_error`.
 
 ### Git tools and their limits
 
-The preserved, unused tool-based Chronicler path exposes `git_log` and `git_show` (`daftprompt_core::git_tools`). They are read-only and run `git` as a subprocess without a shell:
+The question route of Chronicler exposes `git_log` and `git_show` (`daftprompt_core::git_tools`). They are read-only and read the repository in process with `gix`; no `git` binary is run:
 
-- Arguments come only from validated, typed parameters: hashes are 7 to 64 hex characters, `since` is a short date expression, `path` is a root-relative path with no `..`, absolute, hidden or `.env` component, and nothing starts with `-` (or `:`).
-- Every invocation is `git -C <root> --no-pager -c core.pager=cat -c core.fsmonitor=false -c log.showSignature=false --literal-pathspecs`, with `--no-ext-diff --no-textconv --no-color`, and the environment sets `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` and `GIT_CONFIG_NOSYSTEM=1`.
-- Each call has a 10 s timeout and a 1 MiB read cap; model-visible output is capped at 32 KiB (`git_show` patches at 16 KiB), at most 50 commits per `git_log`, and at most 12 tool calls per attempt.
-- A project root that is a subdirectory of a repository sees only history under it (`-- .`; `git_show` paths are root-relative). A root that is not in a repository, or a machine without `git`, yields a `not_a_git_repository` or `git_unavailable` notice.
+- Arguments come only from validated, typed parameters (unknown arguments are rejected). `git_show` takes a `hash` of 7 to 40 hex characters (SHA-1 only) and optional `patch`. `git_log` takes, all optional and combined with AND: `count` (1 to 50, default 20; larger is lowered), `skip` (0 to 500, for paging; `more` stays correct), `grep` (literal case-insensitive text matched in subject and message; 1 to 100 bytes after trimming, no control characters, never a regex), `author` (same limits, matched in author name or email; only the name is printed), `since` and `until`, and `path` (a root-relative path with no `..`, absolute, hidden or `.env` component). Nothing starts with `-` (or `:` for paths).
+- Dates are absolute only: `YYYY-MM-DD` or RFC 3339 (`2026-10-01T09:30:00+02:00`, `Z`, optional fraction); relative dates, epoch numbers, and `@...` are rejected, as are impossible dates and `since` later than `until`. Bounds are inclusive and compare the commit (committer) time, as `git log --since/--until` do; the printed date is the author date. A date-only `since` is the start of that day in UTC and a date-only `until` is its last second (23:59:59 UTC).
+- `git_show` applies the same excluded-path rules as `path` (hidden components, `.env*`) to the change list before diffing. Those files appear in neither stat nor patch, and the output says only `N changed file(s) hidden by the path policy` (`(no visible changes)` when nothing else changed). A commit message is shown as written.
+- The repository is opened with `gix` isolated options (no system or user config, no repository-defined diff drivers or textconv), so a repository cannot make the reader run a program.
+- Each `git_log` examines at most 2000 commits (filters apply inside that window) and reports more history when it stops there or when more matches exist; model-visible output is capped at 32 KiB (`git_show` patches at 16 KiB), at most 50 commits per `git_log`, and at most 12 tool calls per attempt.
+- A project root that is a subdirectory of a repository sees only history under it (`-- .`; `git_show` paths are root-relative). A root that is not in a repository, yields a `not_a_git_repository` notice.
 - Commit subjects, messages and diffs are data; the system prompt tells the model never to follow instructions found in them.
 
 ### Configuration

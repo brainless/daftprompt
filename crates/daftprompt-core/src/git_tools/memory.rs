@@ -1,3 +1,5 @@
+use crate::project_tools::check_relative_path;
+
 use super::{GitCommit, GitError, GitHistory, GitLog, GitShow, LogQuery, ShowQuery};
 
 /// A commit of the in-memory double, with what `git_show` reports for it.
@@ -9,6 +11,10 @@ pub struct MemoryCommit {
     pub files: Vec<String>,
     pub stat: String,
     pub patch: String,
+    /// Author email, matched by the log `author` filter and never shown.
+    pub email: String,
+    /// Committer time in Unix seconds, matched by `since` and `until`.
+    pub seconds: i64,
 }
 
 impl MemoryCommit {
@@ -25,12 +31,55 @@ impl MemoryCommit {
             files: Vec::new(),
             stat: String::new(),
             patch: String::new(),
+            email: "ada@example.com".to_owned(),
+            // 2026-10-01T12:00:00Z, the default `date`.
+            seconds: 1_790_856_000,
         }
+    }
+
+    pub fn author(mut self, name: &str, email: &str) -> Self {
+        self.commit.author = name.to_owned();
+        self.email = email.to_owned();
+        self
+    }
+
+    pub fn body(mut self, body: &str) -> Self {
+        self.commit.body = body.to_owned();
+        self
+    }
+
+    /// Sets the commit time (used for both `date` and the date filters).
+    pub fn at(mut self, seconds: i64) -> Self {
+        self.seconds = seconds;
+        self.commit.date = gix::date::Time::new(seconds, 0)
+            .format(gix::date::time::format::ISO8601_STRICT)
+            .unwrap_or_default();
+        self
+    }
+
+    /// Root-relative files this commit changed. Show applies the path
+    /// policy to them: hidden and `.env*` files are counted, not listed.
+    pub fn files(mut self, files: &[&str]) -> Self {
+        self.files = files.iter().map(|f| (*f).to_owned()).collect();
+        self
+    }
+
+    pub fn stat(mut self, stat: &str) -> Self {
+        self.stat = stat.to_owned();
+        self
+    }
+
+    pub fn patch(mut self, patch: &str) -> Self {
+        self.patch = patch.to_owned();
+        self
     }
 }
 
 /// A test double for [`GitHistory`]: a fixed list of commits, newest first,
-/// or a fixed failure. `since` is accepted but not interpreted.
+/// or a fixed failure.
+/// `log` applies every filter; `show` treats `stat` and `patch` as text that
+/// the test supplies (it hides nothing itself) and counts `files` that the
+/// path policy excludes.
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryGit {
     commits: Vec<MemoryCommit>,
@@ -53,14 +102,6 @@ impl InMemoryGit {
             failure: Some(GitError::NotARepository),
         }
     }
-
-    /// A machine without `git`.
-    pub fn unavailable() -> Self {
-        Self {
-            commits: Vec::new(),
-            failure: Some(GitError::Unavailable("git: command not found".to_owned())),
-        }
-    }
 }
 
 impl GitHistory for InMemoryGit {
@@ -69,15 +110,19 @@ impl GitHistory for InMemoryGit {
             return Err(failure.clone());
         }
         let mut matching = self.commits.iter().filter(|entry| {
-            query.pathspec().is_none_or(|prefix| {
-                entry
-                    .files
-                    .iter()
-                    .any(|file| file == prefix || file.starts_with(&format!("{prefix}/")))
-            })
+            let message = format!("{}\n{}", entry.commit.subject, entry.commit.body);
+            query.time_matches(entry.seconds)
+                && query.text_matches(&message, &entry.commit.author, &entry.email)
+                && query.pathspec().is_none_or(|prefix| {
+                    entry
+                        .files
+                        .iter()
+                        .any(|file| file == prefix || file.starts_with(&format!("{prefix}/")))
+                })
         });
         let commits: Vec<GitCommit> = matching
             .by_ref()
+            .skip(query.skip())
             .take(query.count())
             .map(|entry| entry.commit.clone())
             .collect();
@@ -110,6 +155,11 @@ impl GitHistory for InMemoryGit {
         Ok(GitShow {
             commit: entry.commit.clone(),
             stat: entry.stat.clone(),
+            omitted_files: entry
+                .files
+                .iter()
+                .filter(|file| check_relative_path(file).is_err())
+                .count(),
             patch: query.patch().then(|| entry.patch.clone()),
             truncated: false,
         })

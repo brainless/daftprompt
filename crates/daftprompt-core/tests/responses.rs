@@ -30,18 +30,23 @@ const MARKDOWN: &str = "# Recent work\n\n- **Added** the `importer` [1]\n- æ—¥æœ
 struct ChroniclerStub;
 
 impl ChroniclerModel for ChroniclerStub {
-    fn summarize(
+    fn summarize_recent(
         &self,
         _prompt: String,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<String, ModelError>> {
         Box::pin(async { Ok(MARKDOWN.to_owned()) })
     }
 
-    fn brief(
+    fn answer_with_tools(
         &self,
         _input: ChroniclerInput,
     ) -> daftprompt_core::chronicler::BoxFuture<'_, Result<BriefingExtraction, ModelError>> {
-        Box::pin(async { Err(ModelError::Provider("unused".to_owned())) })
+        Box::pin(async {
+            Ok(BriefingExtraction {
+                summary: "The history does not show this.".to_owned(),
+                citations: Vec::new(),
+            })
+        })
     }
 }
 

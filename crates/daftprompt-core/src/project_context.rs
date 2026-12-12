@@ -4,8 +4,9 @@
 //! project path and returns them as plain data ([`ProjectContext`]). It runs
 //! no agent, no LLM, and no HTTP; Scribe never sees the store.
 //!
-//! - Which rows: per agent, the newest *usable* row for the scope's project and
-//!   path, whatever its task or configuration. An unusable newest row is
+//! - Which rows: per agent, the newest *usable default-task* row for the scope's
+//!   project and path, whatever its configuration. A prompted answer (Epic 010)
+//!   is never project context. An unusable newest row is
 //!   skipped in favour of the next older usable one (see
 //!   [`Store::latest_usable_response`]). Operator results are never included.
 //! - Order: Chronicler, then Surveyor. A missing agent has no entry.
@@ -225,6 +226,58 @@ mod tests {
 
     fn load_default(f: &Fixture) -> ProjectContext {
         load(&f.store, &f.scope, &ContextLimits::default()).unwrap()
+    }
+
+    #[test]
+    fn prompted_rows_never_become_context() {
+        let f = fixture();
+        let default_id = put(
+            &f,
+            StoredAgent::Chronicler,
+            "Default briefing",
+            "node-d",
+            "2024-02-01T00:00:00Z",
+            K,
+        );
+        // A newer prompted answer, stored through the same path.
+        let mut prompted = result("Answer to a question", "node-p");
+        prompted.task = AgentTask::Prompt;
+        let dto = StoredAgentResponseV1::chronicler(&prompted);
+        let meta = f
+            .store
+            .insert_agent_response(NewResponse {
+                project_id: &f.scope.project_id,
+                project_path_id: &f.scope.project_path_id,
+                request_key: "prompted-key",
+                config_key: "c",
+                commit_hash: None,
+                repository_subpath: None,
+                reusable: false,
+                response: &dto,
+            })
+            .unwrap();
+        f.store
+            .lock()
+            .execute(
+                "UPDATE project_agent_response SET created_at = ?2 WHERE id = ?1",
+                [&meta.id, "2024-03-01T00:00:00Z"],
+            )
+            .unwrap();
+
+        let context = load_default(&f);
+        assert_eq!(context.entries.len(), 1);
+        assert_eq!(context.entries[0].response_id, default_id);
+        assert_eq!(context.entries[0].summary, "Default briefing");
+        let latest = f
+            .store
+            .latest_usable_response(
+                &f.scope.project_id,
+                &f.scope.project_path_id,
+                StoredAgent::Chronicler,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.meta.id, default_id);
     }
 
     #[test]

@@ -389,7 +389,8 @@ pub enum AgentTask {
 pub enum BriefingNoticeKind {
     /// The project folder is not inside a git repository.
     NotAGitRepository,
-    /// `git` could not be run (not installed or not executable).
+    /// Retained for wire compatibility. No longer produced: history is read
+    /// in process, so there is no `git` binary to be missing.
     GitUnavailable,
     /// A tool result was cut by a size or count cap, so the briefing may be
     /// incomplete.

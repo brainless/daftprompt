@@ -32,7 +32,7 @@ use daftprompt_types::{
 
 use super::{Briefer, CommandsBriefer, is_default_task, request_key};
 use crate::access::ProjectScope;
-use crate::git_tools::{GitToolConfig, RepoIdentity, SubprocessGit};
+use crate::git_tools::{GitToolConfig, GixHistory, RepoIdentity};
 use crate::languages::setup_checks;
 use crate::store::{
     CandidateQuery, NewResponse, ResponseMeta, ResponseOutcome, ReuseInputsV1, Store, StoreError,
@@ -97,8 +97,8 @@ impl BriefingService {
         }
     }
 
-    /// Bound the Git identity probes (timeout, byte cap) by `git` instead of
-    /// the defaults.
+    /// Configure the Git identity probes with `git` instead of the defaults
+    /// (the in-process reader has no timeout or byte cap).
     pub fn with_git_config(mut self, git: GitToolConfig) -> Self {
         self.git = git;
         self
@@ -256,8 +256,8 @@ impl BriefingService {
 
     /// The `HEAD` commit and subpath of `root`, or `None` when unknown.
     async fn probe(&self, root: &Path) -> Option<RepoIdentity> {
-        let git = SubprocessGit::new(root, &self.git);
-        // Git runs as a subprocess and is waited on synchronously.
+        let git = GixHistory::new(root, &self.git);
+        // gix reads synchronously, so it runs on a blocking thread.
         tokio::task::spawn_blocking(move || git.identity())
             .await
             .ok()
