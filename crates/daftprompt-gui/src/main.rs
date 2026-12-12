@@ -40,7 +40,10 @@ use akar_layout::{
 };
 use akar_winit::{ActivationProgress, StartupActivation, process_window_event};
 use api::{ApiError, ParseClient, build_parse_request};
-use briefing::{BriefingMessage, BriefingState, Details, Reply, Request, Section, Tab};
+use briefing::{
+    BriefingMessage, BriefingState, Details, QuestionMessage, QuestionRequest, Reply, Request,
+    Section, Tab,
+};
 use briefing_ui::BlockLayout;
 use briefing_view::{Action, Block as ViewBlock};
 use clarify::{Branches, build_branch_view, panel_blocks};
@@ -188,12 +191,22 @@ struct GuiState {
     panel_body: NodeId,
     panel_input: NodeId,
     panel_send: NodeId,
+    ask_row: NodeId,
+    ask_input: NodeId,
+    ask_button: NodeId,
 
     /// The briefing of the current project, the active tab and the open
     /// command details.
     briefing: BriefingState,
     briefing_tx: Sender<BriefingMessage>,
     briefing_rx: Receiver<BriefingMessage>,
+    question_tx: Sender<QuestionMessage>,
+    question_rx: Receiver<QuestionMessage>,
+    /// The Project tab's question box.
+    ask_text: String,
+    ask_edit: TextEditState,
+    ask_scroll: f32,
+    ask_open_applied: bool,
     /// Cached layouts of the Project tab and of the details area, each with
     /// the `(briefing revision, width)` it was built for, and their scroll.
     project_layout: Option<(BlockKey, BlockLayout)>,
@@ -313,6 +326,7 @@ impl ApplicationHandler for App {
         let (clarify_tx, clarify_rx) = mpsc::channel();
         let (project_tx, project_rx) = mpsc::channel();
         let (briefing_tx, briefing_rx) = mpsc::channel();
+        let (question_tx, question_rx) = mpsc::channel();
 
         self.state = Some(GuiState {
             window,
@@ -342,9 +356,18 @@ impl ApplicationHandler for App {
             panel_body: nodes.panel_body,
             panel_input: nodes.panel_input,
             panel_send: nodes.panel_send,
+            ask_row: nodes.ask_row,
+            ask_input: nodes.ask_input,
+            ask_button: nodes.ask_button,
             briefing: BriefingState::default(),
             briefing_tx,
             briefing_rx,
+            question_tx,
+            question_rx,
+            ask_text: String::new(),
+            ask_edit: TextEditState::default(),
+            ask_scroll: 0.0,
+            ask_open_applied: false,
             project_layout: None,
             project_scroll: 0.0,
             details_layout: None,
@@ -611,6 +634,7 @@ fn textarea_focused(state: &GuiState) -> bool {
     focused == Some(state.layout.widget_id(state.input_node))
         || (state.open_branch.is_some()
             && focused == Some(state.layout.widget_id(state.panel_input)))
+        || (state.ask_open_applied && focused == Some(state.layout.widget_id(state.ask_input)))
 }
 
 struct LayoutNodes {
@@ -633,6 +657,9 @@ struct LayoutNodes {
     panel_body: NodeId,
     panel_input: NodeId,
     panel_send: NodeId,
+    ask_row: NodeId,
+    ask_input: NodeId,
+    ask_button: NodeId,
 }
 
 fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
@@ -942,7 +969,30 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
         },
         ..Default::default()
     });
-    layout.set_children(main, &[tab_row, main_title, main_meta, main_row, footer]);
+    // The question row sits under the project path on the Project tab and is
+    // collapsed to nothing elsewhere.
+    let ask_input = layout.new_leaf(Style {
+        flex_grow: 1.0,
+        flex_basis: Dimension::auto(),
+        size: Size {
+            width: Dimension::auto(),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    });
+    let ask_button = layout.new_leaf(Style {
+        flex_shrink: 0.0,
+        size: Size {
+            width: length(ASK_BUTTON_WIDTH),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    });
+    let ask_row = layout.new_with_children(ask_row_style(false), &[ask_input, ask_button]);
+    layout.set_children(
+        main,
+        &[tab_row, main_title, main_meta, ask_row, main_row, footer],
+    );
 
     (
         layout,
@@ -967,8 +1017,38 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
             panel_body,
             panel_input,
             panel_send,
+            ask_row,
+            ask_input,
+            ask_button,
         },
     )
+}
+
+const ASK_BUTTON_WIDTH: f32 = 72.0;
+const ASK_ROW_HEIGHT: f32 = 44.0;
+
+/// The question row: collapsed to nothing when closed.
+fn ask_row_style(open: bool) -> Style {
+    Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Row,
+        flex_shrink: 0.0,
+        size: Size {
+            width: Dimension::percent(1.0),
+            height: length(if open { ASK_ROW_HEIGHT } else { 0.0_f32 }),
+        },
+        gap: Size {
+            width: length(8.0_f32),
+            height: length(0.0_f32),
+        },
+        margin: Rect {
+            top: length(if open { 8.0_f32 } else { 0.0_f32 }),
+            right: length(0.0_f32),
+            bottom: length(0.0_f32),
+            left: length(0.0_f32),
+        },
+        ..Default::default()
+    }
 }
 
 /// The panel column: collapsed to nothing when closed, otherwise a share of
@@ -1476,6 +1556,7 @@ fn draw_main(state: &mut GuiState, theme: &AkarTheme) {
         draw_project_body(state, theme);
     }
     draw_clarify_panel(state, theme);
+    draw_question_box(state, theme);
     draw_command_footer(state, theme);
 }
 
@@ -1704,6 +1785,90 @@ fn draw_command_footer(state: &mut GuiState, theme: &AkarTheme) {
     if let Some(action) = action {
         handle_action(state, action);
     }
+}
+
+/// The question box under the project header: a textarea and "Ask". Shown on
+/// the Project tab while a project is current and no details area is open.
+fn draw_question_box(state: &mut GuiState, theme: &AkarTheme) {
+    let open = state.briefing.tab() == Tab::Project
+        && state.briefing.briefing().is_some()
+        && state.briefing.details().is_none();
+    if open != state.ask_open_applied {
+        state.layout.set_style(state.ask_row, ask_row_style(open));
+        state.ask_open_applied = open;
+        state.project_layout = None;
+        state.window.request_redraw();
+        return;
+    }
+    if !open {
+        return;
+    }
+    let busy = state.briefing.question_loading();
+    let input_id = state.layout.widget_id(state.ask_input);
+    let focused = state.core.input.focused_id == Some(input_id);
+    let elapsed_ms = Instant::now().duration_since(state.started).as_millis();
+    let cursor_visible = !focused || (elapsed_ms / CURSOR_BLINK.as_millis()).is_multiple_of(2);
+    let response = akar_textarea_styled(
+        &mut state.core,
+        &state.layout,
+        state.ask_input,
+        &mut state.ask_text,
+        &mut state.ask_edit,
+        &mut state.ask_scroll,
+        "Ask about this project's git history…",
+        cursor_visible,
+        Some(&text_style()),
+        theme,
+    );
+    let request = ClipboardRequest::from_response(&response);
+    if !request.is_empty() {
+        state.clipboard_request = request;
+        state.clipboard_target = input_id;
+    }
+    let blank = state.ask_text.trim().is_empty();
+    let mut button_style = ButtonStyle::empty();
+    button_style.text_style = Some(ui_style(FontWeight::Medium));
+    if busy || blank {
+        button_style.fill = Some(theme.base_300);
+        button_style.hover_fill = Some(theme.base_300);
+        button_style.pressed_fill = Some(theme.base_300);
+        button_style.border_color = Some(theme.base_300);
+        button_style.content_color = Some(theme.muted_content);
+    }
+    let ask = akar_button_styled(
+        &mut state.core,
+        &state.layout,
+        state.ask_button,
+        if busy { "Asking…" } else { "Ask" },
+        ButtonVariant::Solid,
+        &button_style,
+        theme,
+    );
+    if ask.clicked && !busy && !blank {
+        submit_question(state);
+    }
+}
+
+/// Validate and send the typed question on a worker thread. The default
+/// briefing is not touched; the answer lands in its own slot.
+fn submit_question(state: &mut GuiState) {
+    if let Some(request) = state.briefing.ask(&state.ask_text) {
+        spawn_question(state, request);
+    }
+    state.window.request_redraw();
+}
+
+fn spawn_question(state: &GuiState, request: QuestionRequest) {
+    let api = state.api.clone();
+    let tx = state.question_tx.clone();
+    thread::spawn(move || {
+        let outcome = api.ask_history(
+            &request.project_id,
+            request.path_id.as_deref(),
+            &request.prompt,
+        );
+        let _ = tx.send(QuestionMessage { request, outcome });
+    });
 }
 
 /// Apply a click from the Project tab, the details area or the footer.
@@ -2098,6 +2263,9 @@ fn poll_worker(state: &mut GuiState) {
     while let Ok(message) = state.briefing_rx.try_recv() {
         state.briefing.apply(message);
     }
+    while let Ok(message) = state.question_rx.try_recv() {
+        state.briefing.apply_question(message);
+    }
     while let Ok(message) = state.rx.try_recv() {
         if message.stamp != state.projects.stamp() {
             // Made for another project or path: never show it.
@@ -2212,6 +2380,27 @@ mod tests {
         assert!(send[1] >= input[1] + input[3]);
         assert!(send[1] + send[3] <= 760.0);
         assert!(layout.rect(nodes.panel_body)[3] > 150.0);
+    }
+
+    #[test]
+    fn the_question_row_collapses_and_opens_above_the_body() {
+        let (mut layout, page, nodes) = build_layout();
+        let compute = |layout: &mut Layout| {
+            layout.compute(page.root, (Some(1180.0), Some(760.0)), |_, _, _, _, _| {
+                Size::ZERO
+            });
+        };
+        compute(&mut layout);
+        assert_eq!(layout.rect(nodes.ask_row)[3], 0.0);
+        let closed_body = layout.rect(nodes.main_body);
+        layout.set_style(nodes.ask_row, ask_row_style(true));
+        compute(&mut layout);
+        let input = layout.rect(nodes.ask_input);
+        let button = layout.rect(nodes.ask_button);
+        let body = layout.rect(nodes.main_body);
+        assert!(input[2] > 200.0 && input[3] >= ASK_ROW_HEIGHT - 1.0);
+        assert!(button[0] >= input[0] + input[2]);
+        assert!(body[1] >= input[1] + input[3] && body[3] < closed_body[3]);
     }
 
     #[test]

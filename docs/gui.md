@@ -264,6 +264,20 @@ footer overflow math, command details); `briefing_ui.rs` lays out and paints it.
   list. The stack scrolls and is clipped to its viewport
   like the source view. With no project the tab shows a hint to choose or drop a
   folder.
+- **Question box (epic 010).** Under the path line of the Project tab (hidden on
+  the Parse tab and while the details card is open) sit a textarea and an **Ask**
+  button. Ask sends the text, untrimmed, as `prompt` in `POST /projects/{id}/history`
+  for the current project and path, never with `refresh`. Ask is greyed while the
+  box is blank or a question is in flight ("Asking..."). The answer appears in its
+  own "Question" section right below "Recent work": the question text, then a
+  loading line, the error in place, or the answer with its `[n] commit <short hash>
+  <subject>` citations (none is valid: "the history does not show this"). It lives in
+  `Briefing.question` and never replaces `Briefing.history` or its reuse note.
+  A question over 2048 bytes is rejected locally with a message in the same place,
+  and a blank one does nothing. Choosing another project or path (a new briefing
+  generation) clears the answer, and a reply stamped with another project, path,
+  generation or an older question number is dropped. The request runs on a worker
+  thread like the briefing requests, with its own channel.
 - **Markdown level.** A deliberately small subset: `#` headings (one heading
   style), paragraphs, `-`/`*`/`+`/`1.` list items (indented items shown as nested,
   continuation lines joined), and fenced code blocks in the monospace face.

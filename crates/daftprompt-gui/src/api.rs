@@ -83,6 +83,18 @@ pub fn build_agent_request(path_id: Option<&str>, refresh: bool) -> AgentTaskReq
     }
 }
 
+/// The body of a prompted agent request: the question as `prompt`, verbatim
+/// (the API trims and treats blank as the default task, so the GUI blocks
+/// blank questions itself). Never `refresh`: a prompted answer is not reused
+/// and no stored response is looked up for it.
+pub fn build_prompt_request(path_id: Option<&str>, prompt: &str) -> AgentTaskRequest {
+    AgentTaskRequest {
+        prompt: Some(prompt.to_owned()),
+        project_path_id: path_id.map(str::to_owned),
+        ..AgentTaskRequest::default()
+    }
+}
+
 /// One failed parse, shaped for display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
@@ -300,6 +312,23 @@ impl ParseClient {
         self.briefing(project_id, "history", path_id, refresh, "BriefingResult")
     }
 
+    /// `POST /projects/{id}/history` with a `prompt`: ask Chronicler a
+    /// question about the project's git history (Epic 010). The answer is
+    /// never reused.
+    pub fn ask_history(
+        &self,
+        project_id: &str,
+        path_id: Option<&str>,
+        prompt: &str,
+    ) -> Result<Delivered<BriefingResult>, ApiError> {
+        post_json(
+            &briefing_url(&self.url, project_id, "history"),
+            BRIEFING_TIMEOUT,
+            &build_prompt_request(path_id, prompt),
+            "BriefingResult",
+        )
+    }
+
     /// `POST /projects/{id}/overview`: Surveyor's default task.
     pub fn overview(
         &self,
@@ -428,6 +457,18 @@ mod tests {
         assert_eq!(request.project_path_id, None);
         let request = build_parse_request("text", Some("p1"), None);
         assert_eq!(request.project_path_id, None);
+    }
+
+    #[test]
+    fn prompt_requests_carry_the_question_verbatim_and_never_refresh() {
+        let body =
+            serde_json::to_value(build_prompt_request(Some("w1"), " Did we ship 005? ")).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "prompt": " Did we ship 005? ", "project_path_id": "w1" })
+        );
+        let body = serde_json::to_value(build_prompt_request(None, "q")).unwrap();
+        assert_eq!(body, serde_json::json!({ "prompt": "q" }));
     }
 
     #[test]
