@@ -363,7 +363,8 @@ Implementation notes (Task D, done):
 
 ### E. GUI question box (separable)
 
-- A text input on the Project tab that sends the question as `prompt` and shows the
+- A text input on the History tab (first built on the Project tab, then moved to its
+  own tab beside Project and Parse) that sends the question as `prompt` and shows the
   answer with its commit citations; the default briefing stays as is. Network work
   stays off the rendering thread, and a reply for a stale selection is dropped.
 - Files: `crates/daftprompt-gui/src/{api,view,app}.rs` (names to confirm).
@@ -387,8 +388,9 @@ Implementation notes (Task E, done):
   whose project, path, generation or number differs. A new briefing (any project or
   path change) clears the question. `ApiClient::ask_history` posts `build_prompt_request`
   (prompt verbatim, optional `project_path_id`, no `refresh`). The textarea and Ask
-  button sit in a collapsible row under the path line (`ask_row_style`); the answer
-  renders through `summary_blocks` in a "Question" section below "Recent work". The
+  button sit in a collapsible row under the path line on the History tab (`ask_row_style`); the answer
+  renders through `summary_blocks` in a "Question" section in the History tab body
+  (`history_blocks`), not in the Project tab. The
   2048 limit is a GUI constant mirroring Chronicler's `max_prompt_bytes` default.
 - Not verified: the rendering itself (no window was opened here).
 

@@ -301,7 +301,7 @@ fn section_blocks(
     }
 }
 
-/// The question and its answer, below "Recent work". The answer shows its
+/// The question and its answer. The answer shows its
 /// commit citations as `[n] commit <short hash> <subject>`; none is a valid
 /// answer ("the history does not show this").
 fn question_blocks(blocks: &mut Vec<Block>, question: &QuestionState) {
@@ -315,7 +315,17 @@ fn question_blocks(blocks: &mut Vec<Block>, question: &QuestionState) {
     }
 }
 
-/// The Project tab: "Recent work", the asked question, then "Project overview". Empty without a
+/// The History tab body: the asked question and its answer. Empty until a
+/// question is asked (the question row above it is the prompt).
+pub fn history_blocks(briefing: &Briefing) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    if let Some(question) = &briefing.question {
+        question_blocks(&mut blocks, question);
+    }
+    blocks
+}
+
+/// The Project tab: "Recent work", then "Project overview". Empty without a
 /// briefing (the caller shows the hint).
 pub fn project_blocks(briefing: &Briefing, paths: &[ProjectPath]) -> Vec<Block> {
     let mut blocks = Vec::new();
@@ -326,9 +336,6 @@ pub fn project_blocks(briefing: &Briefing, paths: &[ProjectPath]) -> Vec<Block> 
         cache_note(briefing.cache(Section::History), paths),
         "Reading recent git history…",
     );
-    if let Some(question) = &briefing.question {
-        question_blocks(&mut blocks, question);
-    }
     section_blocks(
         &mut blocks,
         Section::Overview,
@@ -696,17 +703,18 @@ mod tests {
     }
 
     #[test]
-    fn a_question_shows_its_answer_and_commit_citations_below_recent_work() {
+    fn a_question_shows_its_answer_and_commit_citations_on_the_history_tab() {
         use crate::briefing::tests::briefing_result as result_for;
         let mut state = BriefingState::default();
         state.open(&stamp("p1"));
         let request = state.ask("Did we ship 005?").unwrap();
-        let blocks = project_blocks(state.briefing().unwrap(), &[]);
+        let project = project_blocks(state.briefing().unwrap(), &[]);
+        assert!(project.iter().all(|b| b.text != "Question"));
+        let blocks = history_blocks(state.briefing().unwrap());
         let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
-        assert_eq!(texts[0], "Recent work");
-        assert_eq!(texts[2], "Question");
-        assert_eq!(texts[3], "Did we ship 005?");
-        assert_eq!(blocks[4].kind, BlockKind::Muted);
+        assert_eq!(texts[0], "Question");
+        assert_eq!(texts[1], "Did we ship 005?");
+        assert_eq!(blocks[2].kind, BlockKind::Muted);
 
         let mut result = result_for("p1", "Yes, in one commit [1].");
         result.citations.push(CitationInfo {
@@ -721,11 +729,17 @@ mod tests {
             request,
             outcome: Ok(delivered(result)),
         });
-        let blocks = project_blocks(state.briefing().unwrap(), &[]);
+        let blocks = history_blocks(state.briefing().unwrap());
         let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
-        assert_eq!(texts[4], "Yes, in one commit [1].");
-        assert_eq!(texts[5], "[1] commit abcdef0 Land Epic 005");
-        assert_eq!(texts[6], "Project overview");
+        assert_eq!(texts[2], "Yes, in one commit [1].");
+        assert_eq!(texts[3], "[1] commit abcdef0 Land Epic 005");
+        assert_eq!(texts.len(), 4);
+        let empty = {
+            let mut fresh = BriefingState::default();
+            fresh.open(&stamp("p9"));
+            history_blocks(fresh.briefing().unwrap())
+        };
+        assert!(empty.is_empty());
     }
 
     #[test]

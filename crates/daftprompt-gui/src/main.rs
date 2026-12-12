@@ -69,7 +69,7 @@ use winit::{
     window::{Window, WindowAttributes},
 };
 
-const SIDEBAR_WIDTH: f32 = 340.0;
+const SIDEBAR_WIDTH: f32 = 420.0;
 const PICKER_HEIGHT: f32 = 36.0;
 const TAB_WIDTH: f32 = 104.0;
 const TAB_HEIGHT: f32 = 32.0;
@@ -173,13 +173,13 @@ struct GuiState {
     page: akar_layout::PageLayout,
 
     project_picker: NodeId,
-    left_title: NodeId,
     left_hint: NodeId,
     input_node: NodeId,
     parse_node: NodeId,
     left_footer: NodeId,
     tab_project: NodeId,
     tab_parse: NodeId,
+    tab_history: NodeId,
     main_title: NodeId,
     main_meta: NodeId,
     main_body: NodeId,
@@ -202,11 +202,15 @@ struct GuiState {
     briefing_rx: Receiver<BriefingMessage>,
     question_tx: Sender<QuestionMessage>,
     question_rx: Receiver<QuestionMessage>,
-    /// The Project tab's question box.
+    /// The History tab's question box.
     ask_text: String,
     ask_edit: TextEditState,
     ask_scroll: f32,
     ask_open_applied: bool,
+    hint_open_applied: bool,
+    footer_open_applied: bool,
+    history_layout: Option<(BlockKey, BlockLayout)>,
+    history_scroll: f32,
     /// Cached layouts of the Project tab and of the details area, each with
     /// the `(briefing revision, width)` it was built for, and their scroll.
     project_layout: Option<(BlockKey, BlockLayout)>,
@@ -338,13 +342,13 @@ impl ApplicationHandler for App {
             layout,
             page,
             project_picker: nodes.project_picker,
-            left_title: nodes.left_title,
             left_hint: nodes.left_hint,
             input_node: nodes.input_node,
             parse_node: nodes.parse_node,
             left_footer: nodes.left_footer,
             tab_project: nodes.tab_project,
             tab_parse: nodes.tab_parse,
+            tab_history: nodes.tab_history,
             main_title: nodes.main_title,
             main_meta: nodes.main_meta,
             main_body: nodes.main_body,
@@ -368,6 +372,10 @@ impl ApplicationHandler for App {
             ask_edit: TextEditState::default(),
             ask_scroll: 0.0,
             ask_open_applied: false,
+            hint_open_applied: false,
+            footer_open_applied: false,
+            history_layout: None,
+            history_scroll: 0.0,
             project_layout: None,
             project_scroll: 0.0,
             details_layout: None,
@@ -639,13 +647,13 @@ fn textarea_focused(state: &GuiState) -> bool {
 
 struct LayoutNodes {
     project_picker: NodeId,
-    left_title: NodeId,
     left_hint: NodeId,
     input_node: NodeId,
     parse_node: NodeId,
     left_footer: NodeId,
     tab_project: NodeId,
     tab_parse: NodeId,
+    tab_history: NodeId,
     main_title: NodeId,
     main_meta: NodeId,
     main_body: NodeId,
@@ -705,20 +713,7 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
         },
         ..Default::default()
     });
-    let left_title = layout.new_leaf(Style {
-        size: Size {
-            width: Dimension::percent(1.0),
-            height: length(32.0_f32),
-        },
-        ..Default::default()
-    });
-    let left_hint = layout.new_leaf(Style {
-        size: Size {
-            width: Dimension::percent(1.0),
-            height: length(112.0_f32),
-        },
-        ..Default::default()
-    });
+    let left_hint = layout.new_leaf(left_hint_style(false));
     let left_spacer = layout.new_leaf(Style {
         flex_grow: 1.0,
         flex_basis: Dimension::auto(),
@@ -744,24 +739,11 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
         },
         ..Default::default()
     });
-    let left_footer = layout.new_leaf(Style {
-        size: Size {
-            width: Dimension::percent(1.0),
-            height: length(52.0_f32),
-        },
-        margin: Rect {
-            top: length(10.0_f32),
-            right: length(0.0_f32),
-            bottom: length(0.0_f32),
-            left: length(0.0_f32),
-        },
-        ..Default::default()
-    });
+    let left_footer = layout.new_leaf(left_footer_style(false));
     layout.set_children(
         sidebar,
         &[
             project_picker,
-            left_title,
             left_hint,
             left_spacer,
             input_node,
@@ -807,6 +789,14 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
         },
         ..Default::default()
     });
+    let tab_history = layout.new_leaf(Style {
+        flex_shrink: 0.0,
+        size: Size {
+            width: length(TAB_WIDTH),
+            height: length(TAB_HEIGHT),
+        },
+        ..Default::default()
+    });
     let tab_row = layout.new_with_children(
         Style {
             display: Display::Flex,
@@ -821,7 +811,7 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
             },
             ..Default::default()
         },
-        &[tab_project, tab_parse],
+        &[tab_project, tab_parse, tab_history],
     );
     let main_title = layout.new_leaf(Style {
         size: Size {
@@ -999,13 +989,13 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
         page,
         LayoutNodes {
             project_picker,
-            left_title,
             left_hint,
             input_node,
             parse_node,
             left_footer,
             tab_project,
             tab_parse,
+            tab_history,
             main_title,
             main_meta,
             main_body,
@@ -1022,6 +1012,47 @@ fn build_layout() -> (Layout, akar_layout::PageLayout, LayoutNodes) {
             ask_button,
         },
     )
+}
+
+const LEFT_HINT_HEIGHT: f32 = 112.0;
+const LEFT_FOOTER_HEIGHT: f32 = 52.0;
+
+/// The sidebar's notice slot: collapsed to nothing unless a project notice or
+/// error is showing.
+fn left_hint_style(open: bool) -> Style {
+    Style {
+        flex_shrink: 0.0,
+        size: Size {
+            width: Dimension::percent(1.0),
+            height: length(if open { LEFT_HINT_HEIGHT } else { 0.0_f32 }),
+        },
+        margin: Rect {
+            top: length(0.0_f32),
+            right: length(0.0_f32),
+            bottom: length(if open { 8.0_f32 } else { 0.0_f32 }),
+            left: length(0.0_f32),
+        },
+        ..Default::default()
+    }
+}
+
+/// The sidebar's footer slot (the clipboard note): collapsed to nothing when
+/// there is no note.
+fn left_footer_style(open: bool) -> Style {
+    Style {
+        flex_shrink: 0.0,
+        size: Size {
+            width: Dimension::percent(1.0),
+            height: length(if open { LEFT_FOOTER_HEIGHT } else { 0.0_f32 }),
+        },
+        margin: Rect {
+            top: length(if open { 10.0_f32 } else { 0.0_f32 }),
+            right: length(0.0_f32),
+            bottom: length(0.0_f32),
+            left: length(0.0_f32),
+        },
+        ..Default::default()
+    }
 }
 
 const ASK_BUTTON_WIDTH: f32 = 72.0;
@@ -1108,46 +1139,40 @@ fn draw_sidebar(state: &mut GuiState, theme: &AkarTheme, now: Instant) {
         // The open list replaces the rest of the sidebar.
         return;
     }
-    akar_heading(
-        &mut state.core,
-        &state.layout,
-        state.left_title,
-        "daftprompt",
-        HeadingLevel::H3,
-        Some(ui_style(FontWeight::Semibold)),
-        theme,
-    );
-
-    // A project message takes the hint's place until the next project action.
-    let (hint_text, hint_color) = match state.projects.notice() {
-        Some(notice) => (
-            notice.text.as_str(),
+    // A project message shows above the composer until the next project
+    // action; with none, the slot is collapsed.
+    let notice = state.projects.notice().map(|notice| {
+        (
+            notice.text.clone(),
             match notice.kind {
                 NoticeKind::Error => theme.error,
                 NoticeKind::Info => theme.warning,
             },
-        ),
-        None => (
-            "Paste chat, code, email, or document text. Scribe marks questions, local \
-             answer links, statuses, and explicit @assignees. Unlabelled text stays \
-             unlabelled.",
-            theme.muted_content,
-        ),
-    };
-    let hint_style = TextStyle {
-        color: Some(hint_color),
-        font_size: Some(theme.font_size_sm),
-        line_height: Some(theme.font_size_sm * 1.5),
-        ..ui_style(FontWeight::Normal)
-    };
-    akar_paragraph(
-        &mut state.core,
-        &state.layout,
-        state.left_hint,
-        hint_text,
-        Some(hint_style),
-        theme,
-    );
+        )
+    });
+    let hint_open = notice.is_some();
+    if hint_open != state.hint_open_applied {
+        state
+            .layout
+            .set_style(state.left_hint, left_hint_style(hint_open));
+        state.hint_open_applied = hint_open;
+        state.window.request_redraw();
+    } else if let Some((hint_text, hint_color)) = notice {
+        let hint_style = TextStyle {
+            color: Some(hint_color),
+            font_size: Some(theme.font_size_sm),
+            line_height: Some(theme.font_size_sm * 1.5),
+            ..ui_style(FontWeight::Normal)
+        };
+        akar_paragraph(
+            &mut state.core,
+            &state.layout,
+            state.left_hint,
+            &hint_text,
+            Some(hint_style),
+            theme,
+        );
+    }
 
     let input_id = state.layout.widget_id(state.input_node);
     let focused = state.core.input.focused_id == Some(input_id);
@@ -1191,27 +1216,30 @@ fn draw_sidebar(state: &mut GuiState, theme: &AkarTheme, now: Instant) {
         theme,
     );
 
-    let footer_style = TextStyle {
-        color: Some(theme.muted_content),
-        font_size: Some(12.0),
-        line_height: Some(16.0),
-        ..ui_style(FontWeight::Normal)
-    };
-    let mut footer = format!(
-        "POST {}\nEach Parse replaces the previous blocks.",
-        state.api.url()
-    );
-    if let Some(note) = &state.clipboard_note {
-        footer.push_str(&format!("\n{note}"));
+    // The clipboard note is the only footer text; the slot collapses without it.
+    let footer_open = state.clipboard_note.is_some();
+    if footer_open != state.footer_open_applied {
+        state
+            .layout
+            .set_style(state.left_footer, left_footer_style(footer_open));
+        state.footer_open_applied = footer_open;
+        state.window.request_redraw();
+    } else if let Some(note) = &state.clipboard_note {
+        let footer_style = TextStyle {
+            color: Some(theme.muted_content),
+            font_size: Some(12.0),
+            line_height: Some(16.0),
+            ..ui_style(FontWeight::Normal)
+        };
+        akar_paragraph(
+            &mut state.core,
+            &state.layout,
+            state.left_footer,
+            note,
+            Some(footer_style),
+            theme,
+        );
     }
-    akar_paragraph(
-        &mut state.core,
-        &state.layout,
-        state.left_footer,
-        &footer,
-        Some(footer_style),
-        theme,
-    );
 
     if button.clicked && !busy {
         submit(state);
@@ -1548,12 +1576,14 @@ fn draw_main(state: &mut GuiState, theme: &AkarTheme) {
     let details_open = state.briefing.details().is_some();
     match state.briefing.tab() {
         Tab::Parse => draw_parse_tab(state, theme, !details_open),
-        Tab::Project => draw_project_header(state, theme),
+        Tab::Project | Tab::History => draw_project_header(state, theme),
     }
     if details_open {
         draw_details(state, theme);
     } else if state.briefing.tab() == Tab::Project {
         draw_project_body(state, theme);
+    } else if state.briefing.tab() == Tab::History {
+        draw_history_body(state, theme);
     }
     draw_clarify_panel(state, theme);
     draw_question_box(state, theme);
@@ -1564,6 +1594,7 @@ fn draw_tabs(state: &mut GuiState, theme: &AkarTheme) {
     for (node, tab, label) in [
         (state.tab_project, Tab::Project, "Project"),
         (state.tab_parse, Tab::Parse, "Parse"),
+        (state.tab_history, Tab::History, "History"),
     ] {
         let active = state.briefing.tab() == tab;
         let mut style = ButtonStyle::empty();
@@ -1608,6 +1639,7 @@ fn close_details_on_outside_input(state: &mut GuiState) {
         state.layout.rect(state.footer),
         state.layout.rect(state.tab_project),
         state.layout.rect(state.tab_parse),
+        state.layout.rect(state.tab_history),
     ]
     .iter()
     .any(|rect| input.is_hovering(*rect));
@@ -1683,6 +1715,44 @@ fn ensure_blocks(
 ) {
     if slot.as_ref().is_none_or(|(have, _)| *have != key) {
         *slot = Some((key, briefing_ui::build_layout(&blocks(), width, theme)));
+    }
+}
+
+fn draw_history_body(state: &mut GuiState, theme: &AkarTheme) {
+    let Some(briefing) = state.briefing.briefing() else {
+        draw_notice(
+            &mut state.core,
+            &state.layout,
+            state.main_body,
+            "Choose a project in the left column, then ask about its git history here.",
+            theme.muted_content,
+            theme,
+        );
+        return;
+    };
+    let rect = state.layout.rect(state.main_body);
+    if rect[2] <= 8.0 || rect[3] <= 0.0 {
+        return;
+    }
+    let key = (state.briefing.revision(), rect[2].round() as i32);
+    ensure_blocks(
+        &mut state.history_layout,
+        key,
+        rect[2],
+        || briefing_view::history_blocks(briefing),
+        theme,
+    );
+    if let Some((_, layout)) = &state.history_layout {
+        let action = briefing_ui::draw_blocks(
+            &mut state.core,
+            layout,
+            rect,
+            &mut state.history_scroll,
+            theme,
+        );
+        if let Some(action) = action {
+            handle_action(state, action);
+        }
     }
 }
 
@@ -1788,15 +1858,15 @@ fn draw_command_footer(state: &mut GuiState, theme: &AkarTheme) {
 }
 
 /// The question box under the project header: a textarea and "Ask". Shown on
-/// the Project tab while a project is current and no details area is open.
+/// the History tab while a project is current and no details area is open.
 fn draw_question_box(state: &mut GuiState, theme: &AkarTheme) {
-    let open = state.briefing.tab() == Tab::Project
+    let open = state.briefing.tab() == Tab::History
         && state.briefing.briefing().is_some()
         && state.briefing.details().is_none();
     if open != state.ask_open_applied {
         state.layout.set_style(state.ask_row, ask_row_style(open));
         state.ask_open_applied = open;
-        state.project_layout = None;
+        state.history_layout = None;
         state.window.request_redraw();
         return;
     }
@@ -1924,6 +1994,8 @@ fn spawn_briefings(state: &mut GuiState, requests: Vec<Request>) {
     }
     state.project_scroll = 0.0;
     state.project_layout = None;
+    state.history_scroll = 0.0;
+    state.history_layout = None;
     for request in requests {
         spawn_briefing(state, request);
     }
@@ -2401,6 +2473,26 @@ mod tests {
         assert!(input[2] > 200.0 && input[3] >= ASK_ROW_HEIGHT - 1.0);
         assert!(button[0] >= input[0] + input[2]);
         assert!(body[1] >= input[1] + input[3] && body[3] < closed_body[3]);
+    }
+
+    #[test]
+    fn the_sidebar_notice_and_footer_slots_collapse_until_needed() {
+        let (mut layout, page, nodes) = build_layout();
+        let compute = |layout: &mut Layout| {
+            layout.compute(page.root, (Some(1180.0), Some(760.0)), |_, _, _, _, _| {
+                Size::ZERO
+            });
+        };
+        compute(&mut layout);
+        assert_eq!(layout.rect(nodes.left_hint)[3], 0.0);
+        assert_eq!(layout.rect(nodes.left_footer)[3], 0.0);
+        let input = layout.rect(nodes.input_node);
+        layout.set_style(nodes.left_hint, left_hint_style(true));
+        layout.set_style(nodes.left_footer, left_footer_style(true));
+        compute(&mut layout);
+        assert_eq!(layout.rect(nodes.left_hint)[3], LEFT_HINT_HEIGHT);
+        assert_eq!(layout.rect(nodes.left_footer)[3], LEFT_FOOTER_HEIGHT);
+        assert!(layout.rect(nodes.input_node)[1] < input[1]);
     }
 
     #[test]

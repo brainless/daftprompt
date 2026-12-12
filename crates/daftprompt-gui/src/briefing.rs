@@ -152,11 +152,12 @@ pub struct BriefingMessage {
     pub outcome: Result<Reply, ApiError>,
 }
 
-/// The main column's two tabs.
+/// The main column's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Project,
     Parse,
+    History,
 }
 
 /// What the details area shows.
@@ -635,6 +636,11 @@ pub(crate) mod tests {
         state.parse_submitted();
         assert_eq!(state.tab(), Tab::Parse);
         state.set_tab(Tab::Project);
+        assert_eq!(state.tab(), Tab::Project);
+        state.set_tab(Tab::History);
+        assert_eq!(state.tab(), Tab::History);
+        // A new project lands on Project again.
+        state.open(&stamp("p2"));
         assert_eq!(state.tab(), Tab::Project);
     }
 

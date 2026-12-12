@@ -26,7 +26,7 @@ Two bundled SIL OFL fonts (files, versions, and checksums in
 
 | role | font | used for |
 | --- | --- | --- |
-| UI | Inter (Regular, Medium, SemiBold) | headings (SemiBold), buttons including Clarify (Medium), badges (Medium), labels, relationship/answer-link lines, status and notice text, sidebar hint and footer, panel citations, metadata, notices, and errors |
+| UI | Inter (Regular, Medium, SemiBold) | headings (SemiBold), buttons including Clarify (Medium), badges (Medium), labels, relationship/answer-link lines, status and notice text, sidebar notices and clipboard note, panel citations, metadata, notices, and errors |
 | Text | Source Sans 3 (Regular) | composer and follow-up textareas, span quotes and unlabelled text in the main column, briefing body and bullet text (such as Recent work and Project overview), and the clarify panel's target, question, and explanation text |
 
 Fonts load once at startup with `TextPipeline::load_font_bytes`; the family
@@ -209,7 +209,7 @@ API's SQLite database. Registering extra paths stays API-only
   shows none of these.
 - **Errors.** Project action failures (`not_found`, `forbidden`,
   `project_unavailable`, `invalid_request`, or a network error) appear in red in
-  the hint's place at the top of the sidebar and clear on the next project action;
+  a notice slot below the project picker (collapsed when empty, so no gap remains) and clear on the next project action;
   the rest of the UI keeps working, and a failed selection keeps the previous
   project. Notices such as "dropped a file" use the warning colour. A
   `not_found` or `project_unavailable` reply to a parse or clarify is shown as
@@ -225,11 +225,11 @@ generically so project error kinds survive.
 
 ## Project briefing (epic 006)
 
-The main column has a tab bar, **Project** and **Parse**, above its title, and a
+The main column has a tab bar, **Project**, **Parse** and **History**, above its title, and a
 fixed command footer below. The **Parse** tab is exactly the source view and
 clarify panel described above. A project becoming current (picker, folder dialog,
 drop, or the launch preselection) switches to **Project**; submitting a parse
-switches to **Parse**; the user can click either tab at any time. The app opens
+switches to **Parse**; the user can click any tab at any time. The app opens
 on Project.
 
 When a project becomes current, or the selected path changes, the GUI sends
@@ -264,20 +264,24 @@ footer overflow math, command details); `briefing_ui.rs` lays out and paints it.
   list. The stack scrolls and is clipped to its viewport
   like the source view. With no project the tab shows a hint to choose or drop a
   folder.
-- **Question box (epic 010).** Under the path line of the Project tab (hidden on
-  the Parse tab and while the details card is open) sit a textarea and an **Ask**
-  button. Ask sends the text, untrimmed, as `prompt` in `POST /projects/{id}/history`
-  for the current project and path, never with `refresh`. Ask is greyed while the
-  box is blank or a question is in flight ("Asking..."). The answer appears in its
-  own "Question" section right below "Recent work": the question text, then a
-  loading line, the error in place, or the answer with its `[n] commit <short hash>
-  <subject>` citations (none is valid: "the history does not show this"). It lives in
+- **History tab (epic 010).** The question UI lives on its own **History** tab,
+  next to Project and Parse (it was on the Project tab first, and the Project tab
+  no longer shows it). The tab shows the same title and path line as Project. Under
+  the path line (hidden on other tabs and while the details card is open) sit a
+  textarea and an **Ask** button. Ask sends the text, untrimmed, as `prompt` in
+  `POST /projects/{id}/history` for the current project and path, never with
+  `refresh`. Ask is greyed while the box is blank or a question is in flight
+  ("Asking..."). The answer appears below in a "Question" section drawn from its own
+  cached layout and scroll position: the question text, then a loading line, the
+  error in place, or the answer with its `[n] commit <short hash> <subject>`
+  citations (none is valid: "the history does not show this"). It lives in
   `Briefing.question` and never replaces `Briefing.history` or its reuse note.
   A question over 2048 bytes is rejected locally with a message in the same place,
   and a blank one does nothing. Choosing another project or path (a new briefing
   generation) clears the answer, and a reply stamped with another project, path,
   generation or an older question number is dropped. The request runs on a worker
-  thread like the briefing requests, with its own channel.
+  thread like the briefing requests, with its own channel. With no project the tab
+  shows a hint to choose one.
 - **Markdown level.** A deliberately small subset: `#` headings (one heading
   style), paragraphs, `-`/`*`/`+`/`1.` list items (indented items shown as nested,
   continuation lines joined), and fenced code blocks in the monospace face.
