@@ -319,6 +319,37 @@ annotation disagreements, not context effects: `parse-endpoint-context` and
 check?" inside a larger question span, and `scribe-take-project-id` expects a task where the model
 returns a recommendation. The expectations are kept as written so later runs stay comparable.
 
+## Chronicler evaluation
+
+`evaluate-chronicler` (Epic 010, Task F) asks `Chronicler::answer` four history questions over a
+synthetic repository that `daftprompt_core::eval::build_repository` writes with gix into a temp
+directory (22 commits, three fixed authors, 2026-09-14 to 2026-10-29, fixed timestamps, invented
+content, no `git` binary). Questions: "Did we work on tasks in Epic 005?" (decoys: `epic 0050`,
+`issue 005`, `Epic 006`), "What did Grace change in October 2026?", the parser between two absolute
+dates, and "Did we ever add Kubernetes deployment?" (no evidence; only a plain Dockerfile exists).
+Expected commits come from a predicate over the commit specs and are resolved to hashes by subject
+at run time. Scoring (`eval/chronicler.rs`, pure, tested in `tests/chronicler_eval.rs`) reports recall
+and precision of cited commits, invalid citations, retries (attempts beyond the first), false claims
+(a cited commit that does not answer the question; for the no-evidence question any citation or no
+"does not show"-style phrase from `NO_EVIDENCE_PHRASES`), tool calls (without `submit`), latency, and
+failed runs. The false-claim rule is deliberately literal: an answer that cites a decoy only to say it
+is unrelated still counts, so read the answers in the report.
+
+```text
+DAFTPROMPT_EVAL_LIVE=1 \
+  cargo run -p daftprompt-core --features live-eval --bin evaluate-chronicler -- \
+  --output docs/evaluations/chronicler-<provider>-<model>.md
+```
+
+Provider and model come from `DAFTPROMPT_CHRONICLER_PROVIDER` / `_MODEL`, then the shared
+`DAFTPROMPT_PROVIDER` / `DAFTPROMPT_MODEL`; `DAFTPROMPT_EVAL_MAX_ATTEMPTS` and
+`DAFTPROMPT_EVAL_TIMEOUT_SECS` override the budget; the provider's API key is read from the
+environment or a `.env` file (loaded first, as in `evaluate-scribe`). Without `DAFTPROMPT_EVAL_LIVE=1`
+the binary writes a not-run report (default `docs/evaluations/chronicler-baseline.md`) and calls no
+model; with it but without credentials it records that and exits 2. `--limit N` asks the first N
+questions. The first live run is
+[neuralwatt / deepseek-v4.1-flash-speed](evaluations/chronicler-neuralwatt-deepseek-v4-1-flash.md).
+
 ## Explainer grounding evaluation
 
 Cases live in `crates/daftprompt-core/fixtures/explainer/cases/` (one JSON file each) and the

@@ -49,6 +49,11 @@ name = "evaluate-explainer"
 path = "src/bin/evaluate_explainer.rs"
 required-features = ["live-eval"]
 
+[[bin]]
+name = "evaluate-chronicler"
+path = "src/bin/evaluate_chronicler.rs"
+required-features = ["live-eval"]
+
 [features]
 default = []
 # Enables the live Scribe evaluation binary: the provider transport and `.env`
