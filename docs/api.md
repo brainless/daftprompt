@@ -52,6 +52,7 @@ this command does.
 | `DAFTPROMPT_MODEL` | the provider's default: `glm-5.3-flash` for `neuralwatt`, `gpt-4o-mini` for `openai`, `gpt-oss-120b` for `cerebras`, `openai/gpt-oss-20b` for `groq` | Shared model for every agent without its own model variable. An agent that selects a different provider does not inherit it and uses that provider's default |
 | `DAFTPROMPT_API_PROVIDER` | shared default | Scribe's provider override; recorded as `run.provider` |
 | `DAFTPROMPT_API_MODEL` | shared default | Scribe's model override; recorded as `run.model` |
+| `DAFTPROMPT_SCRIBE_PROMPT_VARIANT` | unset | Scribe prompt variant for the whole process, for example `chat-v1`; unset or empty uses the original prompt. An unknown id stops startup and lists the valid ids. `run.prompt_version` becomes `scribe-v4+<variant>+<format>-v1` (for example `scribe-v4+chat-v1+plain-v1`). There is no per-request switch yet |
 | `DAFTPROMPT_API_MAX_INPUT_BYTES` | `32768` | UTF-8 byte limit for the submitted text; oversized text is rejected, never truncated |
 | `DAFTPROMPT_API_MAX_SEGMENTS` | `1000` | `\n`-separated segment limit |
 | `DAFTPROMPT_API_MAX_ATTEMPTS` | `3` | Total attempts for invalid model output; provider errors and timeouts are never retried |

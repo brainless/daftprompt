@@ -11,18 +11,85 @@ pub const PROMPT_VERSION: &str = "scribe-v4";
 /// build cannot accidentally run with a stale prompt from disk.
 pub const SYSTEM_PROMPT: &str = include_str!("../../prompts/scribe-v4.md");
 
-/// Combined prompt version recorded on a run. The `+context-v1` part is added
+/// A named, optional section added to Scribe's system prompt.
+///
+/// Variants let several prompt experiments be compared on the same text. The
+/// original prompt is "no variant" and is never changed by a variant. To add
+/// one: put its text in `prompts/`, and add one entry to [`VARIANTS`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct PromptVariant {
+    /// Stable identifier used in configuration and in the recorded version
+    /// (`scribe-v4+<id>+<format>`), for example `chat-v1`.
+    pub id: &'static str,
+    /// One line describing what the variant changes.
+    pub description: &'static str,
+    /// Section text, placed before the format section.
+    pub section: &'static str,
+}
+
+/// Every registered prompt variant.
+pub static VARIANTS: &[PromptVariant] = &[PromptVariant {
+    id: "chat-v1",
+    description: "Text is one user/agent chat exchange; label the agent's reply.",
+    section: include_str!("../../prompts/scribe-framing-chat-v1.md"),
+}];
+
+/// The registered variants, for listings and switchers.
+pub fn variants() -> &'static [PromptVariant] {
+    VARIANTS
+}
+
+/// An id that names no registered variant.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown Scribe prompt variant {id:?}; valid variants: {valid}")]
+pub struct UnknownVariant {
+    /// The rejected id.
+    pub id: String,
+    /// Comma-separated valid ids.
+    pub valid: String,
+}
+
+/// Look a variant up by id.
+pub fn variant(id: &str) -> Result<&'static PromptVariant, UnknownVariant> {
+    VARIANTS
+        .iter()
+        .find(|variant| variant.id == id)
+        .ok_or_else(|| UnknownVariant {
+            id: id.to_owned(),
+            valid: VARIANTS
+                .iter()
+                .map(|variant| variant.id)
+                .collect::<Vec<_>>()
+                .join(", "),
+        })
+}
+
+/// Environment variable naming the process-wide prompt variant.
+pub const PROMPT_VARIANT_ENV: &str = "DAFTPROMPT_SCRIBE_PROMPT_VARIANT";
+
+/// Read the variant from [`PROMPT_VARIANT_ENV`]. Unset or empty is `None`
+/// (the original prompt); an unknown id is an error.
+pub fn variant_from_env() -> Result<Option<&'static PromptVariant>, UnknownVariant> {
+    crate::llm::env_string(PROMPT_VARIANT_ENV)
+        .map(|id| variant(&id))
+        .transpose()
+}
+
+/// Combined prompt version recorded on a run:
+/// `scribe-v4[+<variant>]+<format>-v1[+context-v1]`. The context part is added
 /// only when project context was sent to the model.
 pub fn prompt_version(
     content_type: daftprompt_types::ContentType,
+    variant: Option<&PromptVariant>,
     with_context: bool,
-) -> &'static str {
-    match (content_type, with_context) {
-        (daftprompt_types::ContentType::Plain, false) => "scribe-v4+plain-v1",
-        (daftprompt_types::ContentType::Markdown, false) => "scribe-v4+markdown-v1",
-        (daftprompt_types::ContentType::Plain, true) => "scribe-v4+plain-v1+context-v1",
-        (daftprompt_types::ContentType::Markdown, true) => "scribe-v4+markdown-v1+context-v1",
-    }
+) -> String {
+    let format = match content_type {
+        daftprompt_types::ContentType::Plain => "plain-v1",
+        daftprompt_types::ContentType::Markdown => "markdown-v1",
+    };
+    let variant = variant.map_or(String::new(), |variant| format!("+{}", variant.id));
+    let context = if with_context { "+context-v1" } else { "" };
+    format!("{PROMPT_VERSION}{variant}+{format}{context}")
 }
 
 /// Instructions that open the per-call project reference section.
@@ -75,8 +142,18 @@ pub fn render_context(context: &daftprompt_types::ProjectContext) -> String {
     out
 }
 
-/// Assemble the shared semantic rules and exactly one format section.
+/// Assemble the shared semantic rules and exactly one format section, with no
+/// variant: the original prompt.
 pub fn system_prompt(content_type: daftprompt_types::ContentType) -> String {
+    system_prompt_with(content_type, None)
+}
+
+/// Assemble the shared semantic rules, the variant section (if any), and
+/// exactly one format section. `## Final checks` stays last.
+pub fn system_prompt_with(
+    content_type: daftprompt_types::ContentType,
+    variant: Option<&PromptVariant>,
+) -> String {
     let format = match content_type {
         daftprompt_types::ContentType::Plain => {
             include_str!("../../prompts/scribe-format-plain-v1.md")
@@ -90,7 +167,20 @@ pub fn system_prompt(content_type: daftprompt_types::ContentType) -> String {
     let (core, checks) = SYSTEM_PROMPT
         .split_once("## Final checks")
         .expect("the compile-time Scribe core has final checks");
-    format!("{core}\n{format}\n## Final checks{checks}")
+    match variant {
+        None => format!(
+            "{core}
+{format}
+## Final checks{checks}"
+        ),
+        Some(variant) => format!(
+            "{core}
+{}
+{format}
+## Final checks{checks}",
+            variant.section
+        ),
+    }
 }
 
 /// Interleave unnumbered block markers immediately before their first segment.
@@ -154,9 +244,9 @@ mod tests {
     #[test]
     fn prompt_version_gains_context_only_with_context() {
         use daftprompt_types::ContentType::*;
-        assert_eq!(prompt_version(Plain, false), "scribe-v4+plain-v1");
+        assert_eq!(prompt_version(Plain, None, false), "scribe-v4+plain-v1");
         assert_eq!(
-            prompt_version(Markdown, true),
+            prompt_version(Markdown, None, true),
             "scribe-v4+markdown-v1+context-v1"
         );
     }
@@ -165,5 +255,73 @@ mod tests {
     fn prompt_version_matches_the_file_name() {
         assert_eq!(PROMPT_VERSION, "scribe-v4");
         assert!(SYSTEM_PROMPT.contains("Scribe v4"));
+    }
+
+    const PLAIN: &str = include_str!("../../prompts/scribe-format-plain-v1.md");
+    const MARKDOWN: &str = include_str!("../../prompts/scribe-format-markdown-v1.md");
+
+    #[test]
+    fn original_prompt_is_unchanged_without_a_variant() {
+        use daftprompt_types::ContentType::*;
+        for (ct, format) in [(Plain, PLAIN), (Markdown, MARKDOWN)] {
+            let (core, checks) = SYSTEM_PROMPT.split_once("## Final checks").unwrap();
+            let expected = format!("{core}\n{format}\n## Final checks{checks}");
+            assert_eq!(system_prompt(ct), expected);
+            assert_eq!(system_prompt_with(ct, None), expected);
+        }
+    }
+
+    #[test]
+    fn registry_ids_are_unique_and_sections_non_empty() {
+        let mut ids: Vec<_> = variants().iter().map(|v| v.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), variants().len());
+        for v in variants() {
+            assert!(!v.section.trim().is_empty() && !v.description.is_empty());
+            assert!(!v.id.contains('+') && !v.id.is_empty());
+            assert_eq!(variant(v.id).unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn unknown_variant_is_rejected_and_lists_valid_ids() {
+        let error = variant("nope").unwrap_err();
+        assert_eq!(error.id, "nope");
+        assert!(error.to_string().contains("chat-v1"));
+    }
+
+    #[test]
+    fn variant_section_precedes_format_and_final_checks_stay_last() {
+        use daftprompt_types::ContentType::*;
+        let chat = variant("chat-v1").unwrap();
+        for (ct, format) in [(Plain, PLAIN), (Markdown, MARKDOWN)] {
+            let prompt = system_prompt_with(ct, Some(chat));
+            assert_eq!(prompt.matches("## Chat framing v1").count(), 1);
+            let section = prompt.find("## Chat framing v1").unwrap();
+            let format_at = prompt.find(format.lines().next().unwrap()).unwrap();
+            let checks = prompt.rfind("## Final checks").unwrap();
+            assert!(section < format_at && format_at < checks);
+            assert_eq!(prompt.matches("## Final checks").count(), 1);
+            assert!(!prompt[checks..].contains("## Chat framing"));
+        }
+    }
+
+    #[test]
+    fn variant_prompt_versions() {
+        use daftprompt_types::ContentType::*;
+        let chat = variant("chat-v1").ok();
+        assert_eq!(
+            prompt_version(Plain, chat, false),
+            "scribe-v4+chat-v1+plain-v1"
+        );
+        assert_eq!(
+            prompt_version(Markdown, chat, false),
+            "scribe-v4+chat-v1+markdown-v1"
+        );
+        assert_eq!(
+            prompt_version(Plain, chat, true),
+            "scribe-v4+chat-v1+plain-v1+context-v1"
+        );
     }
 }

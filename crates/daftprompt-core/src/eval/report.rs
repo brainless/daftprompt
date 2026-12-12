@@ -26,6 +26,22 @@ pub struct RunMetadata {
     pub generated_at: String,
 }
 
+impl RunMetadata {
+    /// ` DAFTPROMPT_EVAL_PROMPT_VARIANT=<id>` when the recorded prompt version
+    /// names a registered Scribe prompt variant, otherwise empty.
+    fn prompt_variant_env(&self) -> String {
+        crate::scribe::prompt::variants()
+            .iter()
+            .find(|variant| {
+                self.prompt_version
+                    .contains(&format!("scribe-v4+{}+", variant.id))
+            })
+            .map_or(String::new(), |variant| {
+                format!(" DAFTPROMPT_EVAL_PROMPT_VARIANT={}", variant.id)
+            })
+    }
+}
+
 /// The outcome of parsing one fixture.
 #[derive(Debug, Clone)]
 pub enum FixtureStatus {
@@ -192,14 +208,15 @@ impl Report {
         let _ = writeln!(output, "```sh");
         let _ = writeln!(
             output,
-            "DAFTPROMPT_EVAL_LIVE=1 DAFTPROMPT_EVAL_PROVIDER={} DAFTPROMPT_EVAL_MODEL={} DAFTPROMPT_EVAL_PROMPT_VERSION={} \\",
+            "DAFTPROMPT_EVAL_LIVE=1 DAFTPROMPT_EVAL_PROVIDER={} DAFTPROMPT_EVAL_MODEL={} DAFTPROMPT_EVAL_PROMPT_VERSION={}{} \\",
             self.metadata.provider.as_deref().unwrap_or("openai"),
             self.metadata.model.as_deref().unwrap_or("gpt-4o-mini"),
             if self.metadata.prompt_version == "scribe-v3" {
                 "scribe-v3"
             } else {
                 "scribe-v4"
-            }
+            },
+            self.metadata.prompt_variant_env()
         );
         let _ = writeln!(
             output,
@@ -356,14 +373,15 @@ impl Report {
         let _ = writeln!(output, "```sh");
         let _ = writeln!(
             output,
-            "DAFTPROMPT_EVAL_LIVE=1 DAFTPROMPT_EVAL_PROVIDER={} DAFTPROMPT_EVAL_MODEL={} DAFTPROMPT_EVAL_PROMPT_VERSION={} \\",
+            "DAFTPROMPT_EVAL_LIVE=1 DAFTPROMPT_EVAL_PROVIDER={} DAFTPROMPT_EVAL_MODEL={} DAFTPROMPT_EVAL_PROMPT_VERSION={}{} \\",
             self.metadata.provider.as_deref().unwrap_or("openai"),
             self.metadata.model.as_deref().unwrap_or("gpt-4o-mini"),
             if self.metadata.prompt_version == "scribe-v3" {
                 "scribe-v3"
             } else {
                 "scribe-v4"
-            }
+            },
+            self.metadata.prompt_variant_env()
         );
         let _ = writeln!(
             output,

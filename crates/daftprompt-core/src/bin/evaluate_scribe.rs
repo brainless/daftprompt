@@ -14,6 +14,9 @@
 //!   `qwen3.6-35b-fast` for `neuralwatt`, `gpt-oss-120b` for `cerebras`, and `openai/gpt-oss-20b` for `groq`.
 //! - `DAFTPROMPT_EVAL_PROMPT_VERSION` — `scribe-v4` (default) or `scribe-v3`
 //!   for the original prompt, segment rendering and segment-only output schema.
+//! - `DAFTPROMPT_EVAL_PROMPT_VARIANT` — a registered Scribe prompt variant id,
+//!   for example `chat-v1` (version `scribe-v4+chat-v1+<format>-v1`); unset keeps
+//!   the original prompt. Unknown ids error; not allowed with `scribe-v3`.
 //! - `DAFTPROMPT_EVAL_MAX_ATTEMPTS` — total attempts, default 3.
 //! - `DAFTPROMPT_EVAL_TIMEOUT_SECS` — per-attempt timeout, default 60.
 //! - `OPENAI_API_KEY` — read by the provider client, never by this crate.
@@ -42,10 +45,11 @@ use daftprompt_core::eval::{
     now_timestamp, run_comparison, totals,
 };
 use daftprompt_core::llm::{ModelSettings, resolve_model_settings};
+use daftprompt_core::scribe::prompt::{prompt_version, variant};
 use daftprompt_core::{
     DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, PROMPT_VERSION, Scribe, ScribeConfig,
 };
-use daftprompt_types::{ParseError, ParseRequest};
+use daftprompt_types::{ContentType, ParseError, ParseRequest};
 use rig::DynModel;
 use rig::operation::Completion;
 use rig::providers::openai::{OpenAI, OpenAIConfig};
@@ -108,17 +112,27 @@ async fn run() -> Result<ExitCode, String> {
         return Err("DAFTPROMPT_EVAL_PROMPT_VERSION must be scribe-v3 or scribe-v4".into());
     }
     let legacy_v3 = requested_prompt == "scribe-v3";
+    let variant = match env_string("DAFTPROMPT_EVAL_PROMPT_VARIANT") {
+        None => None,
+        Some(_) if legacy_v3 => {
+            return Err("DAFTPROMPT_EVAL_PROMPT_VARIANT cannot be combined with scribe-v3".into());
+        }
+        Some(id) => Some(variant(&id).map_err(|error| error.to_string())?),
+    };
     let live = env_flag("DAFTPROMPT_EVAL_LIVE");
 
     let metadata = RunMetadata {
         provider: Some(provider.clone()),
         model: Some(model.clone()),
         prompt_version: if legacy_v3 {
-            "scribe-v3"
+            "scribe-v3".to_owned()
         } else {
-            "scribe-v4+plain-v1 / scribe-v4+markdown-v1"
-        }
-        .to_owned(),
+            format!(
+                "{} / {}",
+                prompt_version(ContentType::Plain, variant, false),
+                prompt_version(ContentType::Markdown, variant, false)
+            )
+        },
         max_attempts,
         timeout,
         fixtures_path: options.fixtures.clone(),
@@ -159,6 +173,7 @@ async fn run() -> Result<ExitCode, String> {
         .with_max_attempts(max_attempts)
         .with_timeout(timeout);
     config.legacy_v3 = legacy_v3;
+    config.prompt_variant = variant;
     let scribe: Box<dyn daftprompt_core::Parser> = if legacy_v3 {
         Box::new(Scribe::new(config, BaselineModel::new(completion_model)))
     } else {

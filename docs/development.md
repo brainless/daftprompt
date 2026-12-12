@@ -109,6 +109,21 @@ records `scribe-v4+plain-v1` or `scribe-v4+markdown-v1`. Rust detects the format
 when undeclared and builds source-offset blocks; Scribe sees inline unnumbered
 markers and may select whole blocks or smaller segment ranges.
 
+**Prompt variants (Epic 009).** A variant is a named extra section placed in the system
+prompt after the shared rules and before the format section (`## Final checks` stays
+last). With no variant the prompt is byte-identical to the original and versions are
+unchanged. `DAFTPROMPT_SCRIBE_PROMPT_VARIANT=<id>` selects one for the whole process
+(`ScribeConfig::with_prompt_variant_from_env`; the API binary applies it at startup, so
+the GUI app picks it up through the API, for example
+`DAFTPROMPT_SCRIBE_PROMPT_VARIANT=chat-v1 ./run-daftprompt-app.sh`). Unset or empty is the
+original prompt; an unknown id fails startup with the valid ids. The recorded version is
+`scribe-v4+<id>+<format>-v1[+context-v1]`. `GET /agents` still reports the bare
+`scribe-v4`. The first variant is `chat-v1` (`prompts/scribe-framing-chat-v1.md`): the text
+is one user/agent chat exchange and only the agent's reply is labelled. No label kinds are
+added. To add a variant, put its text in `crates/daftprompt-core/prompts/` and add one
+entry to `VARIANTS` in `scribe/prompt.rs`; `scribe::prompt::variants()` lists them and
+`RigExtractor` builds an extractor for each automatically.
+
 - `Scribe::parse(ParseRequest)` is the transport-independent entry point. The API can
   also hold an `Arc<dyn scribe::Parser>`.
 - `ScribeConfig` sets the provider and model identifiers recorded on the run, the input
@@ -235,6 +250,7 @@ OPENAI_API_KEY=... DAFTPROMPT_EVAL_LIVE=1 \
 | `DAFTPROMPT_EVAL_PROVIDER` | `DAFTPROMPT_PROVIDER`, else `neuralwatt` | `openai` (`OPENAI_BASE_URL` selects a compatible endpoint), `neuralwatt`, `cerebras`, or `groq` |
 | `DAFTPROMPT_EVAL_MODEL` | `DAFTPROMPT_MODEL` when the provider is the shared one, else the provider's default (`glm-5.3-flash` for `neuralwatt`, `gpt-4o-mini` for `openai`, `gpt-oss-120b` for `cerebras`, `openai/gpt-oss-20b` for `groq`) | Model identifier recorded on every run |
 | `DAFTPROMPT_EVAL_PROMPT_VERSION` | `scribe-v4` | `scribe-v4` or original `scribe-v3` prompt, rendering and schema for paired comparisons |
+| `DAFTPROMPT_EVAL_PROMPT_VARIANT` | unset | A registered Scribe prompt variant id such as `chat-v1`; the report shows `scribe-v4+chat-v1+<format>-v1` and the reproduce command includes it. Unknown ids error; not allowed with `scribe-v3`. Fixture requests are unchanged. Not used by `--project-grounded` |
 | `DAFTPROMPT_EVAL_MAX_ATTEMPTS` | `3` | Total attempt budget |
 | `DAFTPROMPT_EVAL_TIMEOUT_SECS` | `60` | Per-attempt timeout |
 | `OPENAI_API_KEY` | required for live `openai` runs | Read by `OpenAI::from_env()` |

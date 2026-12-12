@@ -29,6 +29,10 @@ pub const DEFAULT_MODEL: &str = DEFAULT_NEURALWATT_MODEL;
 pub const PROVIDER_ENV: &str = "DAFTPROMPT_PROVIDER";
 /// Shared model for every agent without its own `DAFTPROMPT_<AGENT>_MODEL`.
 pub const MODEL_ENV: &str = "DAFTPROMPT_MODEL";
+/// Optional `reasoning_effort` sent with Scribe's requests, for example `low`.
+/// Unset sends nothing, so the model keeps its own default. Which levels a
+/// model accepts is provider-specific (see `docs/development.md`).
+pub const REASONING_EFFORT_ENV: &str = "DAFTPROMPT_REASONING_EFFORT";
 const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 const DEFAULT_NEURALWATT_MODEL: &str = "glm-5.3-flash";
 const DEFAULT_CEREBRAS_MODEL: &str = "gpt-oss-120b";
